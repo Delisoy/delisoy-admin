@@ -31,7 +31,7 @@ export function ProductEditor({
   onClose,
 }: {
   product: CatalogProduct;
-  onSave: (product: CatalogProduct) => void;
+  onSave: (product: CatalogProduct) => void | Promise<void>;
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(product);
@@ -178,24 +178,22 @@ export function ProductEditor({
     <form
       ref={form}
       className="space-y-7"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         if (!parsed.success) {
           setError("Check highlighted fields.");
           return;
         }
         try {
-          onSave(parsed.data);
-        } catch {
-          setError(
-            "Could not save. Browser storage may be full. Try a smaller image; saved records have been kept.",
-          );
-        }
+          setBusy(true);
+          await onSave(parsed.data);
+        } catch (error) {
+          setError(error instanceof Error?error.message:'Could not save. Your draft has been kept.');
+        } finally {setBusy(false);}
       }}
     >
       <p className="rounded-xl bg-soft p-3 text-xs leading-relaxed text-muted">
-        Local POS settings only. Customer app and existing orders are not
-        changed.
+        Changes update the shared customer menu. Existing orders keep their original prices.
       </p>
       <fieldset className="space-y-4">
         <legend className="mb-4 font-editorial text-2xl">

@@ -159,9 +159,6 @@ export function Admin({ screen }: { screen: string }) {
   const [selected, setSelected] = useState<string>();
   const [notice, setNotice] = useState("");
   useEffect(() => {
-    void useWorkspace.persist.rehydrate();
-  }, []);
-  useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), 4500);
     return () => clearTimeout(timer);
@@ -172,15 +169,14 @@ export function Admin({ screen }: { screen: string }) {
   );
   const selectedOrder = orders.find((o) => o.id === selected);
   function updateOrder(id: string, patch: Partial<Order>, text: string) {
-    save({
+    void save({
       ...workspace,
       orders: orders.map((o) => (o.id === id ? { ...o, ...patch } : o)),
       audit: [
         { id: crypto.randomUUID(), text, date: new Date().toISOString() },
         ...workspace.audit,
       ].slice(0, 60),
-    });
-    setNotice(text);
+    }).then(()=>setNotice(text)).catch(error=>setNotice(error instanceof Error?error.message:'Could not save order.'));
   }
   function advance(order: Order) {
     const status = nextStatus(order.status);
@@ -204,7 +200,7 @@ export function Admin({ screen }: { screen: string }) {
         sourceLabel(o.source),
         o.status,
         o.payment,
-        String(costs(o.items).total),
+        String(costs(o.items,o.costs).total),
         o.date,
       ]),
     ]
@@ -222,10 +218,10 @@ export function Admin({ screen }: { screen: string }) {
     );
     const a = document.createElement("a");
     a.href = url;
-    a.download = "delisoy-demo-orders.csv";
+    a.download = "delisoy-orders.csv";
     a.click();
     URL.revokeObjectURL(url);
-    setNotice("Demo orders exported.");
+    setNotice("Orders exported.");
   }
   const title = navigation.find((n) => n.id === screen)?.label ?? "Overview";
   return (
@@ -309,7 +305,7 @@ export function Admin({ screen }: { screen: string }) {
             <div>
               <p className="text-xs font-semibold">Delisoy team</p>
               <p className="mt-1 text-[11px] text-muted">
-                Local demo workspace
+                Staff workspace
               </p>
             </div>
           </div>
@@ -346,12 +342,11 @@ export function Admin({ screen }: { screen: string }) {
         </header>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e9dfc5] bg-[#f6efdd] px-5 py-2.5 text-xs text-[#70551c] md:px-8 xl:px-10">
           <span>
-            <strong>Demo workspace</strong>
-            <span className="mx-2 opacity-40">/</span>Sample data · saved in
-            this browser · no real orders or payments
+            <strong>Integration workspace</strong>
+            <span className="mx-2 opacity-40">/</span>Payments recorded manually · no automatic QRIS verification
           </span>
           <span className="hidden text-[11px] sm:block">
-            Not connected to API
+            {ready?'API data loaded':'API data unavailable'}
           </span>
         </div>
         {storageError && (
@@ -492,7 +487,7 @@ function Overview({
   );
   const paid = orders
     .filter((o) => o.payment === "Paid" && o.status !== "Cancelled")
-    .reduce((sum, o) => sum + costs(o.items).total, 0);
+    .reduce((sum, o) => sum + costs(o.items,o.costs).total, 0);
   const metrics = [
     {
       label: "Total orders",
@@ -770,7 +765,7 @@ function OrderTable({
                 </td>
               )}
               <td className="whitespace-nowrap px-5 py-3 text-right font-semibold tabular-nums">
-                {money(costs(o.items).total)}
+                {money(costs(o.items,o.costs).total)}
               </td>
             </tr>
           ))}
@@ -894,7 +889,7 @@ function OrderDetail({
   const [reason, setReason] = useState("");
   const [paymentConfirm, setPaymentConfirm] = useState(false);
   const [method, setMethod] = useState<Order["method"]>(order.method);
-  const total = costs(order.items);
+  const total = costs(order.items,order.costs);
   const next = nextStatus(order.status);
   return (
     <Modal title={order.id} onClose={onClose}>
@@ -959,7 +954,7 @@ function OrderDetail({
           <span className="text-xs text-muted">{order.method}</span>
         </div>
         <p className="mt-2 text-xs leading-relaxed text-muted">
-          Manual demo record only. QRIS payments are not automatically verified.
+          Manual staff record only. QRIS payments are not automatically verified.
         </p>
         {order.payment === "Unpaid" && order.status !== "Cancelled" && (
           <>
@@ -1202,9 +1197,9 @@ function EventForm() {
     <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
       <form
         className={`${panel} p-6 md:p-8`}
-        onSubmit={handleSubmit((event) => {
+        onSubmit={handleSubmit(async (event) => {
           try {
-            save({ ...workspace, event });
+            await save({ ...workspace, event });
             reset(event);
             setSaved(true);
             setSaveError("");
@@ -1217,7 +1212,7 @@ function EventForm() {
       >
         <h2 className="text-lg font-semibold">Make it your event</h2>
         <p className="mt-2 text-sm text-muted">
-          Local demo settings only. Customer app settings are not changed.
+          Shared bazaar settings. Changes apply to customer ordering.
         </p>
         <p className="mt-2 text-xs text-muted">
           Dates and times use your device timezone:{" "}
@@ -1272,17 +1267,20 @@ function EventForm() {
               {...register("period")}
               className={`${input} mt-2 font-normal`}
             >
-              {Object.entries(periodLabels).map(([value, label]) => (
+           {Object.entries(periodLabels).map(([value, label]) => (
                 <option key={value} value={value}>
                   {label}
                 </option>
               ))}
             </select>
             <span className="mt-2 block text-xs font-normal leading-relaxed text-muted">
-              Demo POS accepts new walk-in orders only while Bazaar open is
+              POS accepts new walk-in orders only while Bazaar open is
               selected.
             </span>
           </label>
+          <label className="block text-sm font-semibold">Merchant name<input {...register('merchantName')} maxLength={80} className={`${input} mt-2`} /></label>
+          <label className="block text-sm font-semibold">Payment deadline message<input {...register('paymentDeadline')} maxLength={300} className={`${input} mt-2`} /></label>
+          <label className="block text-sm font-semibold sm:col-span-2">QRIS image path or data URL<textarea {...register('qrisImage')} maxLength={850000} className={`${input} mt-2 min-h-24`} /><span className="mt-2 block text-xs font-normal text-muted">Use /images/... shared by both frontends, or a PNG/JPEG/WebP data URL. Payment verification remains manual.</span></label>
         </div>
         <div className="mt-7 flex flex-wrap items-center gap-4">
           <button disabled={!isDirty || !isValid} className={button}>
@@ -1295,7 +1293,7 @@ function EventForm() {
           )}
           {saved && !isDirty && (
             <p role="status" className="text-xs text-primary">
-              Settings saved in this browser.
+              Settings saved to server.
             </p>
           )}
         </div>
@@ -1308,8 +1306,7 @@ function EventForm() {
           at the Delisoy booth.
         </p>
         <div className="mt-5 border-t border-border pt-5 text-xs leading-relaxed text-muted">
-          QRIS uploads, automatic schedules, and customer synchronization need
-          backend support. No payment verification is enabled.
+          Customer settings refresh automatically. Preorder deadline is checked by server. QRIS/Cash verification remains manual.
         </div>
       </aside>
     </div>
@@ -1328,7 +1325,7 @@ function Products() {
           <div>
             <h2 className="font-semibold">The Delisoy collection</h2>
             <p className="mt-1 text-xs text-muted">
-              Availability applies to demo POS only. Existing orders keep their
+              Availability applies to customer ordering and POS. Existing orders keep their
               original items.
             </p>
           </div>
@@ -1394,12 +1391,12 @@ function Products() {
                     aria-checked={available}
                     aria-label={`${p.name} available`}
                     onClick={() =>
-                      save({
+                      void save({
                         ...workspace,
                         unavailable: available
                           ? [...workspace.unavailable, p.id]
                           : workspace.unavailable.filter((id) => id !== p.id),
-                      })
+                      }).catch(error=>window.alert(error instanceof Error?error.message:'Save failed.'))
                     }
                     className={`${secondary} min-w-36 ${available ? "text-primary" : "text-muted"}`}
                   >
@@ -1426,8 +1423,8 @@ function Products() {
             key={editing.id}
             product={editing}
             onClose={() => setEditing(undefined)}
-            onSave={(product) => {
-              save({
+            onSave={async (product) => {
+              await save({
                 ...workspace,
                 catalog: workspace.catalog.some((p) => p.id === product.id)
                   ? workspace.catalog.map((p) =>
@@ -1502,6 +1499,7 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
   const [error, setError] = useState("");
   const [mobileCart, setMobileCart] = useState(false);
   const submitting = useRef(false);
+  const pendingRequest = useRef<{body:string;key:string}>({body:'',key:crypto.randomUUID()});
   const total = costs(cart);
   const open = workspace.event.period === "Bazar_Open";
   const catalog = workspace.catalog.filter((p) => p.active);
@@ -1510,7 +1508,7 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
     setProduct(undefined);
     onNotice(`${line.name} added to bag.`);
   }
-  function place(e: React.FormEvent) {
+  async function place(e: React.FormEvent) {
     e.preventDefault();
     if (submitting.current) return;
     setError("");
@@ -1550,8 +1548,11 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
     }
     submitting.current = true;
     try {
+      const body=JSON.stringify({cart,name:name.trim(),phone:phone.trim(),note:note.trim()});
+      if(pendingRequest.current.body!==body)pendingRequest.current={body,key:crypto.randomUUID()};
       const order: Order = {
         id: `DL-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+        requestKey: pendingRequest.current.key,
         name: name.trim(),
         phone: phone.trim(),
         source: "Cashier",
@@ -1562,7 +1563,7 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
         items: cart,
         note: note.trim(),
       };
-      save({
+      await save({
         ...workspace,
         orders: [order, ...workspace.orders],
         audit: [
@@ -1578,6 +1579,7 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
       setName("");
       setPhone("");
       setNote("");
+      pendingRequest.current={body:'',key:crypto.randomUUID()};
       onNotice(`${order.id} created. Open Orders to record payment.`);
     } catch {
       setError("Could not save this order. Your bag has been kept.");
@@ -1843,7 +1845,7 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
             </p>
           </div>
           <p className="mt-3 text-[10px] leading-relaxed text-muted">
-            Sample pricing follows the customer demo. Payment is recorded
+            Server validates final pricing. Payment is recorded
             separately after creating an order.
           </p>
           {error && (
@@ -1855,7 +1857,7 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
             disabled={!cart.length || !open}
             className={`${button} mt-5 w-full`}
           >
-            Create demo order <ArrowRight size={16} />
+            Create order <ArrowRight size={16} />
           </button>
         </form>
       </div>
@@ -1941,6 +1943,7 @@ function Customize({
             summary,
             price,
             quantity: 1,
+            selection: {kind:bowl?'bowl':'product',baseId:base||undefined,brothId:bowl?broth:undefined,temperature:customizable?temperature:undefined,sweetness:product.sugarLevels.length?Number(sweetness):undefined,ice:temperature==='Cold'&&product.iceLevels.length?ice:undefined,toppings:selected,note:note.trim()},
           });
         }}
       >

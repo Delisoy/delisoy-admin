@@ -10,6 +10,7 @@ export const lineSchema = z.object({
   summary: z.string(),
   price: z.number().int().nonnegative(),
   quantity: z.number().int().min(1).max(99),
+  selection: z.unknown().optional(),
 });
 export type Line = z.infer<typeof lineSchema>;
 export const orderSchema = z.object({
@@ -24,6 +25,8 @@ export const orderSchema = z.object({
   items: z.array(lineSchema).min(1),
   note: z.string(),
   cancellationReason: z.string().optional(),
+  requestKey: z.uuid().optional(),
+  costs: z.object({subtotal:z.number(),discount:z.number(),packaging:z.number(),tax:z.number(),delivery:z.number(),total:z.number()}).optional(),
 });
 export type Order = z.infer<typeof orderSchema>;
 export const eventSchema = z
@@ -53,6 +56,9 @@ export const eventSchema = z
       "Bazar_Open",
       "Closed",
     ]),
+    paymentDeadline:z.string().max(300).optional(),
+    qrisImage:z.string().max(850000).optional(),
+    merchantName:z.string().max(80).optional(),
   })
   .refine((e) => !e.date || !e.deadline || e.deadline.slice(0, 10) <= e.date, {
     path: ["deadline"],
@@ -72,7 +78,8 @@ export const workspaceSchema = z.object({
 export type Workspace = z.infer<typeof workspaceSchema>;
 export const money = (value: number) =>
   `Rp${new Intl.NumberFormat("id-ID").format(value)}`;
-export function costs(items: Line[]) {
+export function costs(items: Line[], snapshot?: Order['costs']) {
+  if(snapshot) return snapshot;
   const subtotal = items.reduce(
     (sum, item) => sum + item.price * item.quantity,
     0,

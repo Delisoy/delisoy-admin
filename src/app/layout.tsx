@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
+import { Providers } from '@/components/providers';
 
 const jakarta = localFont({
   src: [
@@ -34,7 +35,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${jakarta.variable} ${playfair.variable}`}>
       <body className="bg-background font-sans text-foreground antialiased selection:bg-sage/50">
-        {children}
+        <Providers>{children}</Providers>
       </body>
     </html>
   );
