@@ -25,7 +25,7 @@ export function OptionChips<T extends string | number>({
             type="button"
             aria-pressed={selected.includes(value)}
             onClick={() => onSelect(value)}
-            className={`min-h-11 rounded-full border px-4 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-40 ${selected.includes(value) ? "border-primary bg-primary text-surface" : "border-border bg-surface hover:bg-soft"}`}
+            className={`min-h-11 rounded-full border px-4 text-sm transition-colors duration-fast motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-40 ${selected.includes(value) ? "border-primary bg-primary text-surface" : "border-border bg-surface hover:bg-soft"}`}
           >
             {typeof value === "number" ? `${value}%` : value}
             {selected.includes(value) && (

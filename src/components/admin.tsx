@@ -34,6 +34,7 @@ import { products, broths } from "@/data/products";
 import { type CatalogProduct, seedCatalog } from "@/lib/catalog";
 import { ProductEditor } from "./product-editor";
 import { OptionChips } from "./option-chips";
+import { SidebarAccount } from "./auth-gate";
 import type { Product } from "@/types/shop";
 import { useWorkspace } from "@/lib/store";
 import {
@@ -51,12 +52,12 @@ import {
 } from "@/lib/workspace";
 
 const button =
-  "inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-primary px-5 text-sm font-semibold text-surface transition-colors hover:bg-[#465639] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary";
+  "inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-primary px-5 text-sm font-semibold text-surface transition-colors duration-fast motion-reduce:transition-none hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring";
 const secondary =
-  "inline-flex min-h-11 items-center justify-center gap-2 rounded-full border border-border bg-surface px-4 text-sm font-semibold transition-colors hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary disabled:opacity-45";
+  "inline-flex min-h-11 items-center justify-center gap-2 rounded-full border border-border bg-surface px-4 text-sm font-semibold transition-colors duration-fast motion-reduce:transition-none hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring disabled:opacity-45";
 const input =
-  "min-h-11 w-full rounded-xl border border-border bg-surface px-3 text-base outline-none focus:border-primary focus:ring-2 focus:ring-sage/50";
-const panel = "rounded-[22px] border border-border bg-surface shadow-card";
+  "min-h-11 w-full rounded-xl border border-border bg-surface px-3 text-base transition-colors duration-fast outline-none focus:border-ring focus:ring-2 focus:ring-sage/50";
+const panel = "rounded-2xl border border-border bg-surface";
 const navigation = [
   { href: "/", id: "overview", label: "Overview", icon: LayoutDashboard },
   { href: "/orders", id: "orders", label: "Orders", icon: ClipboardList },
@@ -85,12 +86,18 @@ const time = (date: string) =>
 function Badge({ status }: { status: Status }) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold ${status === "Ready" ? "bg-[#e7efd9] text-primary" : status === "Preparing" ? "bg-[#f7edcf] text-[#70551c]" : status === "Cancelled" ? "bg-[#fbe8e5] text-error" : status === "Completed" ? "bg-soft text-muted" : "bg-[#edf0e8] text-primary"}`}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold ${status === "Ready" ? "bg-sage/30 text-primary" : status === "Preparing" ? "bg-gold/20 text-[#70551c]" : status === "Cancelled" ? "bg-error/10 text-error" : status === "Completed" ? "bg-soft text-muted" : "bg-cream text-primary"}`}
     >
       <span className="size-1.5 rounded-full bg-current" />
       {statusLabel(status)}
     </span>
   );
+}
+function PaymentStatus({ order }: { order: Order }) {
+  return <div className="text-xs leading-5">
+    <span className={`font-semibold ${order.payment === 'Paid' ? 'text-primary' : 'text-[#70551c]'}`}>{order.payment === 'Paid' ? `Paid · ${order.method}` : 'Unpaid'}</span>
+    {order.payment === 'Unpaid' && <span className="block tabular-nums text-muted">{money(costs(order.items, order.costs).total)} {order.status === 'Cancelled' ? '· cancelled' : 'due'}</span>}
+  </div>;
 }
 function Empty({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -158,6 +165,38 @@ export function Admin({ screen }: { screen: string }) {
   const [mobileNav, setMobileNav] = useState(false);
   const [selected, setSelected] = useState<string>();
   const [notice, setNotice] = useState("");
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const sidebar = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!mobileNav) return;
+    const trigger = document.activeElement as HTMLElement | null;
+    const links = () => Array.from(sidebar.current?.querySelectorAll<HTMLElement>('a[href], button:not(:disabled)') ?? []).filter(item => item.checkVisibility());
+    const desktop = window.matchMedia('(min-width: 1024px)');
+    function onResize() { if (desktop.matches) setMobileNav(false); }
+    links()[0]?.focus();
+    function onKey(event: KeyboardEvent) {
+      if (window.matchMedia('(min-width: 1024px)').matches) return;
+      if (event.key === 'Escape' && !sidebar.current?.querySelector(':popover-open')) setMobileNav(false);
+      if (event.key !== 'Tab') return;
+      const items = links();
+      const first = items[0], last = items.at(-1);
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    }
+    document.addEventListener('keydown', onKey);
+    desktop.addEventListener('change', onResize);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      desktop.removeEventListener('change', onResize);
+      trigger?.focus();
+    };
+  }, [mobileNav]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), 4500);
@@ -168,15 +207,20 @@ export function Admin({ screen }: { screen: string }) {
     (o) => !["Completed", "Cancelled"].includes(o.status),
   );
   const selectedOrder = orders.find((o) => o.id === selected);
-  function updateOrder(id: string, patch: Partial<Order>, text: string) {
-    void save({
+  async function updateOrder(id: string, patch: Partial<Order>, text: string) {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try { await save({
       ...workspace,
       orders: orders.map((o) => (o.id === id ? { ...o, ...patch } : o)),
       audit: [
         { id: crypto.randomUUID(), text, date: new Date().toISOString() },
         ...workspace.audit,
       ].slice(0, 60),
-    }).then(()=>setNotice(text)).catch(error=>setNotice(error instanceof Error?error.message:'Could not save order.'));
+    }); setNotice(text); }
+    catch(error) { setNotice(error instanceof Error ? error.message : 'Could not save order.'); }
+    finally { savingRef.current = false; setSaving(false); }
   }
   function advance(order: Order) {
     const status = nextStatus(order.status);
@@ -225,7 +269,7 @@ export function Admin({ screen }: { screen: string }) {
   }
   const title = navigation.find((n) => n.id === screen)?.label ?? "Overview";
   return (
-    <div className="min-h-dvh">
+    <div className="fixed inset-0 h-dvh overflow-hidden">
       <a
         href="#main"
         className="fixed left-4 top-4 z-50 -translate-y-24 rounded-full bg-primary px-5 py-3 text-surface focus:translate-y-0"
@@ -240,11 +284,16 @@ export function Admin({ screen }: { screen: string }) {
         />
       )}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-[248px] flex-col border-r border-border bg-[#fbf8f2] p-5 transition-transform motion-reduce:transition-none lg:translate-x-0 ${mobileNav ? "translate-x-0" : "-translate-x-full"}`}
+        ref={sidebar}
+        id="workspace-navigation"
+        aria-label="Staff workspace"
+        className={`fixed inset-y-0 left-0 z-40 flex h-dvh w-[248px] flex-col overflow-hidden border-r border-border bg-cream p-5 transition-transform duration-normal motion-reduce:transition-none lg:visible lg:translate-x-0 ${mobileNav ? "visible translate-x-0" : "invisible -translate-x-full"}`}
       >
+        <div className="shrink-0">
+        <button type="button" aria-label="Close navigation" onClick={() => setMobileNav(false)} className="ml-auto flex size-11 items-center justify-center rounded-full hover:bg-soft focus-visible:outline-2 focus-visible:outline-ring lg:hidden"><X size={20} /></button>
         <Link
           href="/"
-          className="flex min-h-16 items-center gap-2.5 px-3 text-primary"
+          className="flex min-h-16 items-center gap-2.5 rounded-xl px-3 text-primary focus-visible:outline-2 focus-visible:outline-ring"
         >
           <Image
             src="/images/branding/logo.png"
@@ -255,9 +304,11 @@ export function Admin({ screen }: { screen: string }) {
             className="h-auto w-full"
           />
         </Link>
-        <p className="mb-8 ml-3 mt-1 text-[10px] font-semibold uppercase tracking-[.22em] text-muted">
+        <p className="mb-6 ml-3 mt-1 text-[10px] font-semibold uppercase tracking-[.22em] text-muted">
           The staff workspace
         </p>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-5">
         <p className="mb-3 px-3 text-[10px] font-semibold uppercase tracking-[.16em] text-muted">
           Workspace
         </p>
@@ -268,7 +319,7 @@ export function Admin({ screen }: { screen: string }) {
               href={n.href}
               aria-current={n.id === screen ? "page" : undefined}
               onClick={() => setMobileNav(false)}
-              className={`flex min-h-12 items-center gap-3 rounded-xl px-3 text-sm ${n.id === screen ? "bg-primary font-semibold text-surface" : "text-muted hover:bg-soft hover:text-primary"}`}
+              className={`flex min-h-12 items-center gap-3 rounded-xl px-3 text-sm transition-colors duration-fast focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${n.id === screen ? "bg-primary font-semibold text-surface" : "text-muted hover:bg-soft hover:text-primary"}`}
             >
               <n.icon size={19} strokeWidth={1.7} />
               {n.label}
@@ -282,8 +333,8 @@ export function Admin({ screen }: { screen: string }) {
             </Link>
           ))}
         </nav>
-        <div className="mt-auto pt-10">
-          <div className="rounded-2xl border border-[#dde3d1] bg-[#edf0e5] p-4">
+        <div className="pt-8">
+          <div className="rounded-2xl bg-sage/20 p-4">
             <Leaf size={20} className="text-primary" />
             <p className="mt-3 text-sm font-semibold">
               A little care, every order.
@@ -293,60 +344,48 @@ export function Admin({ screen }: { screen: string }) {
             </p>
             <Link
               href="/event"
-              className="mt-4 inline-flex min-h-11 items-center gap-2 text-xs font-semibold text-primary"
+              className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-lg text-xs font-semibold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring"
             >
               Manage your event <ArrowUpRight size={15} />
             </Link>
           </div>
-          <div className="mt-5 flex items-center gap-3 border-t border-border pt-5">
-            <div className="flex size-10 items-center justify-center rounded-full bg-[#e6ddcb] font-editorial text-primary">
-              D
-            </div>
-            <div>
-              <p className="text-xs font-semibold">Delisoy team</p>
-              <p className="mt-1 text-[11px] text-muted">
-                Staff workspace
-              </p>
-            </div>
-          </div>
         </div>
+        </div>
+        <div className="shrink-0 pt-2"><SidebarAccount /></div>
       </aside>
-      <div className="lg:pl-[248px]">
-        <header className="flex min-h-[76px] items-center justify-between gap-3 border-b border-border bg-surface/80 px-5 md:px-8 xl:px-10">
-          <div className="flex items-center gap-3">
+      <div inert={mobileNav || undefined} className="flex h-full min-w-0 flex-col lg:pl-[248px]">
+        <header className="flex min-h-[76px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-surface px-5 py-3 md:px-8 xl:px-10">
+          <div className="flex min-w-0 items-center gap-3">
             <button
               onClick={() => setMobileNav(true)}
               aria-label="Open navigation"
-              className="flex size-11 items-center justify-center rounded-full border border-border lg:hidden"
+              aria-expanded={mobileNav}
+              aria-controls="workspace-navigation"
+              className="flex size-11 shrink-0 items-center justify-center rounded-full border border-border transition-colors hover:bg-soft focus-visible:outline-2 focus-visible:outline-ring lg:hidden"
             >
               <Menu size={20} />
             </button>
-            <span className="hidden text-sm text-muted sm:inline">
-              Workspace
-            </span>
-            <ChevronRight size={14} className="hidden text-muted sm:block" />
-            <span className="text-sm font-semibold">{title}</span>
+            <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-sm">
+              <Link href="/" className="hidden rounded text-muted hover:text-primary focus-visible:outline-2 focus-visible:outline-ring sm:inline">Workspace</Link>
+              <ChevronRight size={14} aria-hidden="true" className="hidden shrink-0 text-muted sm:block" />
+              <span aria-current="page" className="truncate font-semibold">{title}</span>
+            </nav>
           </div>
           <div className="flex items-center gap-3">
-            <span className="hidden items-center gap-2 rounded-full border border-border px-3 py-2 text-xs text-muted md:flex">
-              <span className="size-1.5 rounded-full bg-[#6e7c52]" />
+            <span className={`inline-flex items-center gap-2 whitespace-nowrap rounded-full px-3 py-2 text-xs font-semibold ${["Preorder_Open", "Bazar_Open"].includes(workspace.event.period) ? "bg-sage/25 text-primary" : "bg-soft text-muted"}`}>
+              <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
               {periodLabels[workspace.event.period]}
             </span>
-            <div
-              className="flex size-9 items-center justify-center rounded-full bg-primary text-xs font-semibold text-surface"
-              aria-label="Delisoy team"
-            >
-              DT
-            </div>
           </div>
         </header>
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e9dfc5] bg-[#f6efdd] px-5 py-2.5 text-xs text-[#70551c] md:px-8 xl:px-10">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" id="workspace-content">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-gold/10 px-5 py-2.5 text-xs text-muted md:px-8 xl:px-10">
           <span>
-            <strong>Integration workspace</strong>
+            <strong>Demo workspace</strong>
             <span className="mx-2 opacity-40">/</span>Payments recorded manually · no automatic QRIS verification
           </span>
           <span className="hidden text-[11px] sm:block">
-            {ready?'API data loaded':'API data unavailable'}
+            {ready?'Workspace loaded':'Workspace loading or unavailable'}
           </span>
         </div>
         {storageError && (
@@ -359,7 +398,8 @@ export function Admin({ screen }: { screen: string }) {
         )}
         <main
           id="main"
-          className="mx-auto max-w-[1600px] px-5 py-7 md:px-8 xl:px-10 xl:py-9"
+          tabIndex={-1}
+          className="mx-auto w-full max-w-[1600px] px-5 py-7 outline-none md:px-8 xl:px-10 xl:py-9"
         >
           <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
             <div>
@@ -397,12 +437,6 @@ export function Admin({ screen }: { screen: string }) {
                   Export
                 </button>
               )}
-              {screen !== "pos" && (
-                <Link href="/pos" className={button}>
-                  <Plus size={17} />
-                  New order
-                </Link>
-              )}
             </div>
           </div>
           {!ready ? (
@@ -435,7 +469,8 @@ export function Admin({ screen }: { screen: string }) {
                 <Preparation
                   orders={orders}
                   onSelect={setSelected}
-                  onAdvance={advance}
+                  onAdvance={(order) => order.status === 'Ready' ? setSelected(order.id) : advance(order)}
+                  saving={saving}
                 />
               )}
               {screen === "pos" && <POS onNotice={setNotice} />}
@@ -451,6 +486,7 @@ export function Admin({ screen }: { screen: string }) {
             <span>Small moments. Thoughtfully served.</span>
           </footer>
         </main>
+        </div>
       </div>
       <div
         aria-live="polite"
@@ -461,6 +497,8 @@ export function Admin({ screen }: { screen: string }) {
       </div>
       {selectedOrder && (
         <OrderDetail
+          key={selectedOrder.id}
+          saving={saving}
           order={selectedOrder}
           onClose={() => setSelected(undefined)}
           onAdvance={() => advance(selectedOrder)}
@@ -727,7 +765,7 @@ function OrderTable({
         <caption className="sr-only">
           Orders. Select an order number to see details.
         </caption>
-        <thead className="border-y border-border bg-[#faf8f3] text-[10px] uppercase tracking-[.06em] text-muted">
+        <thead className="border-y border-border bg-cream/60 text-xs text-muted">
           <tr>
             <th className="px-5 py-3 font-semibold">Order / customer</th>
             <th className="px-3 py-3 font-semibold">Source</th>
@@ -761,7 +799,7 @@ function OrderTable({
                 <td
                   className={`px-3 py-3 ${o.payment === "Paid" ? "text-primary" : "text-[#70551c]"}`}
                 >
-                  {o.payment}
+                  <PaymentStatus order={o} />
                 </td>
               )}
               <td className="whitespace-nowrap px-5 py-3 text-right font-semibold tabular-nums">
@@ -785,16 +823,27 @@ function Orders({
   const [status, setStatus] = useState("All");
   const [source, setSource] = useState("All");
   const [payment, setPayment] = useState("All");
+  const [method, setMethod] = useState("All");
   const filtered = orders.filter(
     (o) =>
       (status === "All" || o.status === status) &&
       (source === "All" || o.source === source) &&
       (payment === "All" || o.payment === payment) &&
+      (method === "All" || (o.payment === "Paid" && o.method === method)) &&
       `${o.id} ${o.name} ${o.phone}`
         .toLowerCase()
         .includes(search.toLowerCase()),
-  );
+  ).sort((a, b) => b.date.localeCompare(a.date));
   return (
+    <>
+    <div className="mb-6 grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-border bg-border xl:grid-cols-4">
+      {[
+        { label: 'Not started', count: orders.filter(o => o.status === 'Confirmed').length },
+        { label: 'Preparing', count: orders.filter(o => o.status === 'Preparing').length },
+        { label: 'Ready for pickup', count: orders.filter(o => o.status === 'Ready').length },
+        { label: 'Unpaid · active orders', count: orders.filter(o => o.payment === 'Unpaid' && !['Completed', 'Cancelled'].includes(o.status)).length },
+      ].map(item => <div key={item.label} className="bg-surface p-5"><p className="text-xs text-muted">{item.label}</p><p className="mt-3 text-3xl font-semibold tabular-nums">{item.count}</p></div>)}
+    </div>
     <section className={panel}>
       <div className="flex flex-wrap gap-1 border-b border-border p-3">
         {["All", ...stages, "Cancelled"].map((s) => (
@@ -802,7 +851,7 @@ function Orders({
             key={s}
             onClick={() => setStatus(s)}
             aria-pressed={status === s}
-            className={`min-h-11 rounded-full px-4 text-xs font-semibold ${status === s ? "bg-primary text-surface" : "text-muted hover:bg-soft"}`}
+            className={`min-h-11 rounded-lg px-4 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-ring ${status === s ? "bg-primary text-surface" : "text-muted hover:bg-soft"}`}
           >
             {s === "All" ? "All orders" : statusLabel(s as Status)}{" "}
             <span className="ml-1 opacity-65">
@@ -849,7 +898,8 @@ function Orders({
             <option>Unpaid</option>
           </select>
         </label>
-        {(search ||
+        <label><span className="sr-only">Recorded payment method</span><select className={`${input} w-auto text-sm`} value={method} onChange={e => setMethod(e.target.value)}><option value="All">All payment methods</option><option value="Cash">Paid · Cash</option><option value="QRIS">Paid · QRIS</option></select></label>
+        {(search || method !== "All" ||
           status !== "All" ||
           source !== "All" ||
           payment !== "All") && (
@@ -860,6 +910,7 @@ function Orders({
               setStatus("All");
               setSource("All");
               setPayment("All");
+              setMethod("All");
             }}
           >
             Clear filters
@@ -871,16 +922,19 @@ function Orders({
         Showing {filtered.length} of {orders.length} orders · newest first
       </div>
     </section>
+    </>
   );
 }
 
 function OrderDetail({
   order,
+  saving,
   onClose,
   onAdvance,
   onUpdate,
 }: {
   order: Order;
+  saving: boolean;
   onClose: () => void;
   onAdvance: () => void;
   onUpdate: (patch: Partial<Order>, text: string) => void;
@@ -888,6 +942,7 @@ function OrderDetail({
   const [cancel, setCancel] = useState(false);
   const [reason, setReason] = useState("");
   const [paymentConfirm, setPaymentConfirm] = useState(false);
+  const [pickupConfirm, setPickupConfirm] = useState(false);
   const [method, setMethod] = useState<Order["method"]>(order.method);
   const total = costs(order.items,order.costs);
   const next = nextStatus(order.status);
@@ -906,6 +961,7 @@ function OrderDetail({
         </div>
         <Badge status={order.status} />
       </div>
+      {order.status !== 'Cancelled' && <ol aria-label="Order progress" className="my-5 grid grid-cols-2 gap-2 sm:grid-cols-4">{stages.map((stage, index) => <li key={stage} aria-current={stage === order.status ? 'step' : undefined} className={`rounded-lg border px-3 py-3 text-xs ${index <= stages.indexOf(order.status as typeof stages[number]) ? 'border-sage bg-sage/15 text-primary' : 'border-border text-muted'}`}><span className="mb-2 block font-semibold">{index + 1}</span>{statusLabel(stage)}</li>)}</ol>}
       <div className="my-5 divide-y divide-border border-y border-border">
         {order.items.map((item) => (
           <div key={item.id} className="flex gap-3 py-4">
@@ -948,10 +1004,7 @@ function OrderDetail({
       </p>
       <div className="mt-5 rounded-2xl border border-border p-4">
         <div className="flex items-center justify-between">
-          <span className="text-sm font-semibold">
-            Payment · {order.payment}
-          </span>
-          <span className="text-xs text-muted">{order.method}</span>
+          <PaymentStatus order={order} />
         </div>
         <p className="mt-2 text-xs leading-relaxed text-muted">
           Manual staff record only. QRIS payments are not automatically verified.
@@ -979,6 +1032,7 @@ function OrderDetail({
                 </p>
                 <button
                   className={button}
+                  disabled={saving}
                   onClick={() => {
                     onUpdate(
                       { payment: "Paid", method },
@@ -1019,18 +1073,23 @@ function OrderDetail({
         {next && (
           <button
             className={button}
-            disabled={next === "Completed" && order.payment !== "Paid"}
-            onClick={onAdvance}
+            disabled={saving || (next === "Completed" && order.payment !== "Paid")}
+            onClick={() => next === 'Completed' ? setPickupConfirm(true) : onAdvance()}
           >
-            Mark {statusLabel(next).toLowerCase()} <ArrowRight size={16} />
+            {saving ? 'Saving…' : next === 'Completed' ? 'Review pickup' : next === 'Preparing' ? 'Start preparing' : 'Mark ready'} <ArrowRight size={16} />
           </button>
         )}
         {!["Completed", "Cancelled"].includes(order.status) && (
-          <button className={secondary} onClick={() => setCancel(!cancel)}>
+          <button disabled={saving} className={secondary} onClick={() => setCancel(!cancel)}>
             Cancel order
           </button>
         )}
       </div>
+      {pickupConfirm && next === 'Completed' && order.payment === 'Paid' && <section className="mt-5 rounded-xl border border-sage bg-sage/15 p-4" aria-label="Confirm pickup">
+        <h3 className="text-sm font-semibold">Hand over {order.id} to {order.name}</h3>
+        <p className="mt-2 text-sm leading-6">Check the order number and all {order.items.reduce((sum, item) => sum + item.quantity, 0)} items before confirming. Payment recorded: {money(total.total)} · {order.method}.</p>
+        <div className="mt-4 flex flex-wrap gap-2"><button disabled={saving} className={button} onClick={onAdvance}>{saving ? 'Saving…' : 'Confirm pickup'}</button><button disabled={saving} className={secondary} onClick={() => setPickupConfirm(false)}>Back</button></div>
+      </section>}
       {next === "Completed" && order.payment !== "Paid" && (
         <p className="mt-3 text-xs text-error">
           Record payment before handing over this order.
@@ -1063,7 +1122,7 @@ function OrderDetail({
           <p className="my-3 text-xs text-muted">
             This does not refund a payment. Refunds must be handled separately.
           </p>
-          <button className={`${button} bg-error hover:bg-[#862521]`}>
+          <button disabled={saving} className={`${button} bg-error hover:bg-[#862521]`}>
             Confirm cancellation
           </button>
         </form>
@@ -1074,24 +1133,27 @@ function OrderDetail({
 
 function Preparation({
   orders,
+  saving,
   onSelect,
   onAdvance,
 }: {
   orders: Order[];
+  saving: boolean;
   onSelect: (id: string) => void;
   onAdvance: (order: Order) => void;
 }) {
   const [tab, setTab] = useState<Status>("Confirmed");
   return (
     <>
-      <div className="mb-5 flex gap-2 lg:hidden">
+      <p className="mb-5 text-sm leading-6 text-muted">Oldest orders first. Payment is required before pickup. Picked-up orders are available in <Link href="/orders" className="font-semibold text-primary underline underline-offset-4">Orders history</Link>.</p>
+      <div className="mb-5 flex flex-wrap gap-2 lg:hidden">
         {stages.slice(0, 3).map((s) => (
           <button
             key={s}
             className={tab === s ? button : secondary}
             onClick={() => setTab(s)}
           >
-            {s === "Confirmed" ? "Received" : s}
+            {statusLabel(s)}
           </button>
         ))}
       </div>
@@ -1103,7 +1165,7 @@ function Preparation({
           return (
             <section
               key={s}
-              className={`${tab !== s ? "hidden lg:block" : ""} rounded-[22px] bg-[#ede9df] p-3`}
+              className={`${tab !== s ? "hidden lg:block" : ""} min-w-0 rounded-2xl border border-border bg-cream/50 p-3`}
             >
               <div className="flex items-center justify-between p-2 pb-4">
                 <h2 className="text-sm font-semibold">{statusLabel(s)}</h2>
@@ -1126,6 +1188,7 @@ function Preparation({
                     <p className="text-xs text-muted">
                       {o.name} · {sourceLabel(o.source)}
                     </p>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2"><PaymentStatus order={o} /><span className="text-xs text-muted">{Math.max(0, Math.floor((Date.now() - new Date(o.date).getTime()) / 60000))} min since received</span></div>
                     <div className="my-4 space-y-4 border-y border-border py-4">
                       {o.items.map((i) => (
                         <div key={i.id}>
@@ -1145,14 +1208,14 @@ function Preparation({
                     )}
                     <button
                       onClick={() => onAdvance(o)}
-                      disabled={s === "Ready" && o.payment !== "Paid"}
+                      disabled={saving || (s === "Ready" && o.payment !== "Paid")}
                       className={`${s === "Ready" ? button : secondary} w-full text-xs`}
                     >
                       {s === "Confirmed"
                         ? "Start preparing"
                         : s === "Preparing"
                           ? "Ready for pickup"
-                          : "Complete pickup"}
+                           : "Review pickup"}
                       <ArrowRight size={14} />
                     </button>
                     {s === "Ready" && o.payment !== "Paid" && (
@@ -1160,7 +1223,7 @@ function Preparation({
                         className="mt-2 min-h-11 w-full text-xs text-error underline"
                         onClick={() => onSelect(o.id)}
                       >
-                        Payment needed · open order
+                        Record payment · pickup blocked
                       </button>
                     )}
                   </article>

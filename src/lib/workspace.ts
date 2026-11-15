@@ -99,7 +99,7 @@ export const statusLabel = (status: Status) =>
     Confirmed: "Received",
     Preparing: "Preparing",
     Ready: "Ready for pickup",
-    Completed: "Completed",
+    Completed: "Picked up",
     Cancelled: "Cancelled",
   })[status];
 export const sourceLabel = (source: Order["source"]) =>

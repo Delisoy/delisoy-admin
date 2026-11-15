@@ -1,8 +1,8 @@
 "use client";
 import Image from 'next/image';
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Eye, EyeOff, Leaf } from 'lucide-react';
+import { ArrowRight, ChevronsUpDown, Eye, EyeOff, Leaf, LogOut } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 
 export function AuthGate({ children }: { children: ReactNode }) {
@@ -10,7 +10,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const me=useQuery({queryKey:['me'],queryFn:()=>api<{role:string;name:string}>('/auth/me'),retry:false});
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[show,setShow]=useState(false);
   async function logout(){setError('');try{await api('/auth/logout','POST');client.clear();window.location.reload();}catch(error){setError(error instanceof Error?error.message:'Could not sign out.');}}
-  if(me.data?.role==='admin')return <><div className="flex flex-wrap items-center justify-end gap-3 px-6 py-2 text-sm"><span>{me.data.name}</span><button className="min-h-11 underline underline-offset-4" onClick={()=>void logout()}>Sign out</button>{error&&<p role="alert" className="text-error">{error}</p>}</div>{children}</>;
+  if(me.data?.role==='admin')return <>{children}</>;
   const disconnected=me.error&&!(me.error instanceof ApiError&&me.error.status===401);
   const field='mt-2 min-h-12 w-full rounded-xl border border-border bg-background px-4 text-base outline-none transition-colors focus:border-primary';
   return <main id="main-content" className="grid min-h-dvh lg:grid-cols-[1fr_1fr]">
@@ -25,4 +25,38 @@ export function AuthGate({ children }: { children: ReactNode }) {
     {disconnected&&<div role="alert" className="mt-5 rounded-xl bg-soft p-4 text-xs leading-6 text-muted"><p>Workspace connection is unavailable. You can try signing in again when the API is online.</p><button onClick={()=>void me.refetch()} className="min-h-11 font-semibold text-primary underline">Retry connection</button></div>}
     <p className="mt-8 border-t border-border pt-5 text-xs leading-6 text-muted">Staff accounts are provided by your administrator. Customer accounts do not have workspace access.</p></div></section>
   </main>;
+}
+
+export function SidebarAccount() {
+  const client = useQueryClient();
+  const account = client.getQueryData<{ name: string; role: string }>(['me']);
+  const menu = useRef<HTMLDivElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function logout() {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api('/auth/logout', 'POST');
+      menu.current?.hidePopover();
+      client.clear();
+      window.location.reload();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Could not sign out. Please try again.');
+      setBusy(false);
+    }
+  }
+  return <div className="relative border-t border-border pt-3">
+    <button type="button" popoverTarget="account-menu" className="flex min-h-16 w-full items-center gap-3 rounded-2xl px-3 text-left transition-colors duration-fast hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" aria-label={`Account: ${account?.name ?? 'Delisoy team'}`}>
+      <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-full bg-sage/35 font-editorial text-lg text-primary">{account?.name.trim().charAt(0).toUpperCase() || 'D'}</span>
+      <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{account?.name ?? 'Delisoy team'}</span><span className="mt-1 block text-xs text-muted">Staff account</span></span>
+      <ChevronsUpDown size={16} className="shrink-0 text-muted" />
+    </button>
+    <div ref={menu} id="account-menu" popover="auto" className="fixed inset-auto bottom-24 left-5 m-0 max-h-[calc(100dvh-7rem)] w-[208px] overflow-y-auto rounded-2xl border border-border bg-surface p-2 text-foreground shadow-floating">
+      <p className="break-words border-b border-border px-3 py-3 text-xs text-muted">Signed in as <span className="mt-1 block font-semibold text-foreground">{account?.name ?? 'Delisoy team'}</span></p>
+      <button type="button" disabled={busy} onClick={() => void logout()} className="mt-1 flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-sm font-semibold text-primary transition-colors duration-fast hover:bg-soft focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"><LogOut size={17} />{busy ? 'Signing out…' : 'Sign out'}</button>
+      {error && <p role="alert" className="px-3 py-2 text-xs leading-5 text-error">{error}</p>}
+    </div>
+  </div>;
 }

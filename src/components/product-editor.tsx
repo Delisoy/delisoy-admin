@@ -11,9 +11,9 @@ import { money } from "@/lib/workspace";
 import { OptionChips } from "./option-chips";
 
 const input =
-  "mt-2 min-h-11 w-full rounded-xl border border-border bg-surface px-3 text-base font-normal focus:outline-2 focus:outline-primary disabled:bg-soft disabled:text-muted";
+  "mt-2 min-h-11 w-full rounded-xl border border-border bg-surface px-3 text-base font-normal transition-colors duration-fast focus:outline-2 focus:outline-ring disabled:bg-soft disabled:text-muted";
 const button =
-  "min-h-11 rounded-full border border-border px-5 text-sm font-semibold hover:bg-soft focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-40";
+  "min-h-11 rounded-full border border-border bg-surface px-5 text-sm font-semibold transition-colors duration-fast motion-reduce:transition-none hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-40";
 const toppingOptions = [
   ...new Map(
     [...toppings, ...products.flatMap((p) => p.customization.toppings)].map(

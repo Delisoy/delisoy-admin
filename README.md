@@ -1,12 +1,14 @@
 # Delisoy Admin
 
+Use Node.js 24 and pnpm 12.21.0. For the initial npm migration, run `pnpm import` before removing `package-lock.json`, remove the old `node_modules`, then run `pnpm install --frozen-lockfile`. Keep the npm lockfile until installation and validation succeed; then remove it and commit `pnpm-lock.yaml`. Use `pnpm install --frozen-lockfile` in CI once that lockfile is committed.
+
 English-language staff workspace for the Delisoy campus bazaar. Separate Next.js application, using the customer app's cream–olive palette, local Plus Jakarta Sans and Playfair Display fonts, and product photography.
 
 ## Run
 
 ```sh
-npm install
-npm run dev
+pnpm install
+pnpm run dev
 ```
 
 Open http://localhost:3002.
@@ -35,10 +37,10 @@ Before live use: align API contracts (pickup-only, sources, event, cancellation)
 ## Checks
 
 ```sh
-npm run lint
-npm run typecheck
-npm run test
-npm run build
+pnpm run lint
+pnpm run typecheck
+pnpm run test
+pnpm run build
 ```
 
 Browser regression checked all six routes at 390, 768, 1024, and 1440px with headless Microsoft Edge, including the POS → manual payment → preparation → pickup flow and refresh persistence. Actual iPad/Android on-screen keyboards and physical devices still need testing.
