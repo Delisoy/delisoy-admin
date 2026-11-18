@@ -95,8 +95,8 @@ function Badge({ status }: { status: Status }) {
 }
 function PaymentStatus({ order }: { order: Order }) {
   return <div className="text-xs leading-5">
-    <span className={`font-semibold ${order.payment === 'Paid' ? 'text-primary' : 'text-[#70551c]'}`}>{order.payment === 'Paid' ? `Paid · ${order.method}` : 'Unpaid'}</span>
-    {order.payment === 'Unpaid' && <span className="block tabular-nums text-muted">{money(costs(order.items, order.costs).total)} {order.status === 'Cancelled' ? '· cancelled' : 'due'}</span>}
+    <span className={`font-semibold ${order.payment === 'Paid' ? 'text-primary' : 'text-[#70551c]'}`}>{order.payment === 'Paid' ? `Paid · ${order.method}` : order.hasPaymentProof ? 'Payment awaiting review' : 'Unpaid'}</span>
+    {order.payment === 'Unpaid' && <span className="block tabular-nums text-muted">{money(costs(order.items, order.costs).total)} {order.status === 'Cancelled' ? '· cancelled' : order.hasPaymentProof ? 'to verify' : 'due'}</span>}
   </div>;
 }
 function Empty({ title, children }: { title: string; children: ReactNode }) {
@@ -1009,6 +1009,7 @@ function OrderDetail({
         <p className="mt-2 text-xs leading-relaxed text-muted">
           Manual staff record only. QRIS payments are not automatically verified.
         </p>
+        {order.hasPaymentProof && <a href={`/api/admin/orders/${encodeURIComponent(order.id)}/proof`} target="_blank" rel="noreferrer" className="mt-2 inline-flex min-h-11 items-center text-sm font-semibold text-primary underline underline-offset-4">View payment proof (new tab)</a>}
         {order.payment === "Unpaid" && order.status !== "Cancelled" && (
           <>
             {paymentConfirm ? (
@@ -1017,7 +1018,8 @@ function OrderDetail({
                   Payment method
                   <select
                     className={`${input} mt-2`}
-                    value={method}
+                      value={method}
+                      disabled={order.hasPaymentProof}
                     onChange={(e) =>
                       setMethod(e.target.value as Order["method"])
                     }

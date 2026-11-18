@@ -20,6 +20,7 @@ export const orderSchema = z.object({
   source: z.enum(["Preorder", "App_Onsite", "Cashier"]),
   status: z.enum([...stages, "Cancelled"]),
   payment: z.enum(["Unpaid", "Paid"]),
+  hasPaymentProof: z.boolean().optional(),
   method: z.enum(["QRIS", "Cash"]),
   date: z.string().datetime(),
   items: z.array(lineSchema).min(1),

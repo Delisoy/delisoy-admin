@@ -12,6 +12,7 @@ async function proxy(request: Request, context: { params: Promise<{ path: string
     const outgoing = new Headers({'Cache-Control':'no-store'});
     const contentType = response.headers.get('content-type');
     if (contentType) outgoing.set('content-type',contentType);
+    outgoing.set('X-Content-Type-Options', 'nosniff');
     for (const cookie of response.headers.getSetCookie()) outgoing.append('set-cookie',cookie);
     return new Response(response.body,{status:response.status,headers:outgoing});
   } catch { return Response.json({error:{code:'API_UNAVAILABLE',message:'API unavailable. Check connection before retrying.',details:[]}},{status:503}); }
