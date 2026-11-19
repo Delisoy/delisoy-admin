@@ -23,8 +23,9 @@ Open http://localhost:3002.
 
 Images accept PNG/JPEG/WebP up to 600 KB and 4096 × 4096. They remain in browser storage; storage failures keep the editor open and preserve existing saved records. Sugar defaults must match allowed levels. Ice is omitted for Warm orders. Existing orders keep their snapshots. Shared topping creation, pricing, and image management still require a separate option editor; this version selects from existing topping choices.
 
-Product options use touch-friendly chips and constrained default dropdowns. Removing a default automatically selects the first remaining option and announces the change. Existing custom sugar percentages remain selectable; new configuration uses standard 0/25/50/75/100 chips. Allowed temperatures are configurable; removing Cold clears ice options. Topping selection supports search and a bounded maximum-count stepper. Save is enabled only for changed, valid products. Event deadlines cannot follow the event date; times use the device timezone.
-- `/event`: local event details and sales period. Select **Bazaar open** to create walk-in orders.
+Product options use touch-friendly chips and constrained default dropdowns. Removing a default automatically selects the first remaining option and announces the change. Existing custom sugar percentages remain selectable; new configuration uses standard 0/25/50/75/100 chips. Allowed temperatures are configurable; removing Cold clears ice options. Topping selection supports search and a bounded maximum-count stepper. Save is enabled only for changed, valid products.
+- `/event`: event name, booth location, pickup date and hours, and the preorder cutoff in WIB.
+- `/sales`: sales period, QRIS, tax and packaging fees. Select **Bazaar open** to create walk-in orders.
 
 ## Important limits
 

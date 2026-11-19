@@ -50,15 +50,7 @@ export const eventSchema = z
         "Choose a valid event date.",
       ),
     pickup: z.string().trim().max(160),
-    deadline: z
-      .string()
-      .refine(
-        (v) =>
-          !v ||
-          (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v) &&
-            !Number.isNaN(Date.parse(v))),
-        "Choose a valid deadline.",
-      ),
+    deadline: z.union([z.literal(''), z.iso.datetime({ offset: true })]),
     period: z.enum([
       "Preorder_Open",
       "Preorder_Closed",
@@ -68,12 +60,10 @@ export const eventSchema = z
     paymentDeadline:z.string().max(300).optional(),
     qrisImage:z.string().max(850000).optional(),
     merchantName:z.string().max(80).optional(),
-  })
-  .refine((e) => !e.date || !e.deadline || e.deadline.slice(0, 10) <= e.date, {
-    path: ["deadline"],
-    message: "Preorder deadline must be on or before the event date.",
   });
 export type Event = z.infer<typeof eventSchema>;
+export const salesSettingsSchema = eventSchema.omit({ name: true, location: true, date: true, pickup: true, deadline: true });
+export type SalesSettings = z.infer<typeof salesSettingsSchema>;
 export const workspaceSchema = z.object({
   version: z.literal(1),
   orders: z.array(orderSchema),

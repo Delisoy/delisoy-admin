@@ -7,6 +7,7 @@ import {
   ArrowDownToLine,
   ArrowRight,
   ArrowUpRight,
+  CalendarDays,
   Check,
   CheckCheck,
   ChevronRight,
@@ -22,7 +23,6 @@ import {
   ShoppingBag,
   ShoppingBasket,
   SlidersHorizontal,
-  Sprout,
   Store,
   UtensilsCrossed,
   Wallet,
@@ -43,7 +43,8 @@ import type { Product } from "@/types/shop";
 import { useWorkspace } from "@/lib/store";
 import {
   costs,
-  eventSchema,
+  salesSettingsSchema,
+  type SalesSettings,
   money,
   nextStatus,
   sourceLabel,
@@ -67,7 +68,8 @@ const navigation = [
   { href: "/orders", id: "orders", label: "Orders", icon: ClipboardList },
   { href: "/pos", id: "pos", label: "Point of sale", icon: ShoppingBasket },
   { href: "/products", id: "products", label: "Products", icon: Coffee },
-  { href: "/event", id: "event", label: "Event & sales", icon: Settings2 },
+  { href: "/event", id: "event", label: "Event", icon: CalendarDays },
+  { href: "/sales", id: "sales", label: "Sales settings", icon: Settings2 },
 ];
 const periodLabels = {
   Preorder_Open: "Preorder open",
@@ -434,7 +436,8 @@ export function Admin({ screen }: { screen: string }) {
                       "A little overview of your booth, from first order to final pickup.",
                     orders: "Every order, thoughtfully kept in one place.",
                     pos: "Fresh picks. Personal touches. One easy checkout.",
-                    event: "Set the scene for your next Delisoy gathering.",
+                     event: "Set the pickup location, schedule, and preorder cutoff.",
+                     sales: "Manage ordering, QRIS, and fees.",
                     products: "Your familiar favorites, ready for the booth.",
                   }[screen]
                 }
@@ -481,6 +484,7 @@ export function Admin({ screen }: { screen: string }) {
               )}
               {screen === "pos" && <POS onNotice={setNotice} />}
               {screen === "event" && <EventForm />}
+              {screen === "sales" && <SalesForm />}
               {screen === "products" && <Products />}
             </>
           )}
@@ -1210,7 +1214,47 @@ function OrderDetail({
 }
 
 function EventForm() {
-  const { workspace, save } = useWorkspace();
+  const { workspace: { event }, saveEventDetails } = useWorkspace();
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
+  const times = event.pickup.match(/^(\d{2})[:.](\d{2})\s*[–-]\s*(\d{2})[:.](\d{2})\s*WIB$/i);
+  const deadlineWib = event.deadline ? new Date(Date.parse(event.deadline) + 7 * 3600000).toISOString().slice(0, 16) : '';
+
+  return <div className="max-w-3xl">
+    <form key={JSON.stringify([event.name, event.location, event.date, event.pickup, event.deadline])} className={`${panel} space-y-5 p-5 sm:p-7`} onSubmit={async (e) => {
+      e.preventDefault();
+      if (busy) return;
+      const data = new FormData(e.currentTarget);
+      const value = (field: string) => String(data.get(field) ?? '').trim();
+      const schedule = { name: value('name'), location: value('location'), date: value('date'), start: value('start'), end: value('end'), deadline: value('deadline') };
+      if (schedule.start >= schedule.end) { setFeedback({ text: 'Pickup end time must be after start time.', error: true }); return; }
+      if (schedule.deadline && schedule.deadline > `${schedule.date}T${schedule.start}`) {
+        setFeedback({ text: 'Preorder must close on or before pickup starts.', error: true }); return;
+      }
+      setBusy(true);
+      setFeedback(undefined);
+      try { await saveEventDetails(schedule); setFeedback({ text: 'Event details saved.' }); }
+      catch (error) { setFeedback({ text: error instanceof Error ? error.message : 'Could not save event details.', error: true }); }
+      finally { setBusy(false); }
+    }}>
+      <h2 className="text-lg font-semibold">Event details</h2>
+      <label className="block text-sm font-semibold">Event name<input name="name" required minLength={2} maxLength={80} defaultValue={event.name} className={`${input} mt-2`} /></label>
+      <label className="block text-sm font-semibold">Pickup location<input name="location" required minLength={2} maxLength={160} defaultValue={event.location} className={`${input} mt-2`} /><span className="mt-2 block text-xs font-normal text-muted">Include the building, entrance, or booth number so customers can find you.</span></label>
+      <label className="block text-sm font-semibold">Pickup date<input name="date" type="date" required defaultValue={event.date} className={`${input} mt-2`} /></label>
+      <fieldset className="grid gap-4 sm:grid-cols-2">
+        <legend className="mb-2 text-sm font-semibold">Pickup time (WIB)</legend>
+        <label className="block text-sm">Start time<input name="start" type="time" required defaultValue={times ? `${times[1]}:${times[2]}` : ''} className={`${input} mt-2`} /></label>
+        <label className="block text-sm">End time<input name="end" type="time" required defaultValue={times ? `${times[3]}:${times[4]}` : ''} className={`${input} mt-2`} /></label>
+      </fieldset>
+      <label className="block border-t border-border pt-4 text-sm font-semibold">Preorder closes (WIB)<input name="deadline" type="datetime-local" defaultValue={deadlineWib} className={`${input} mt-2`} /><span className="mt-2 block text-xs font-normal text-muted">Optional. Without a cutoff time, preorders close when staff change the sales period.</span></label>
+      <button className={`${button} cursor-pointer`} disabled={busy}>{busy ? 'Saving…' : 'Save event details'}</button>
+      {feedback && <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'text-sm text-error' : 'text-sm text-primary'}>{feedback.text}</p>}
+    </form>
+  </div>;
+}
+
+function SalesForm() {
+  const { workspace, saveSalesSettings } = useWorkspace();
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState("");
   const {
@@ -1219,10 +1263,10 @@ function EventForm() {
     reset,
     setValue,
     control,
-    formState: { errors, isDirty, isValid },
-  } = useForm<Event>({
+    formState: { isDirty, isValid, isSubmitting },
+  } = useForm<SalesSettings>({
     mode: "onChange",
-    resolver: zodResolver(eventSchema),
+    resolver: zodResolver(salesSettingsSchema),
     defaultValues: {
       ...workspace.event,
       packagingFee: workspace.event.packagingFee ?? 0,
@@ -1237,73 +1281,22 @@ function EventForm() {
     setValue("taxPercent", on ? 10 : 0, options);
   }
   return (
-    <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
+    <div className="max-w-3xl">
       <form
         className={`${panel} p-6 md:p-8`}
-        onSubmit={handleSubmit(async (event) => {
+        onSubmit={handleSubmit(async (settings) => {
           try {
-            await save({ ...workspace, event });
-            reset(event);
+            await saveSalesSettings(settings);
+            reset(settings);
             setSaved(true);
             setSaveError("");
-          } catch {
-            setSaveError(
-              "Could not save settings. Browser storage is full or unavailable.",
-            );
+          } catch (error) {
+            setSaveError(error instanceof Error ? error.message : 'Could not save settings.');
           }
         })}
       >
-        <h2 className="text-lg font-semibold">Make it your event</h2>
-        <p className="mt-2 text-sm text-muted">
-          Shared bazaar settings. Changes apply to customer ordering.
-        </p>
-        <p className="mt-2 text-xs text-muted">
-          Dates and times use your device timezone:{" "}
-          {Intl.DateTimeFormat().resolvedOptions().timeZone}. Event date and
-          deadline are optional until announced.
-        </p>
+        <h2 className="text-lg font-semibold">Ordering and payment</h2>
         <div className="mt-7 grid gap-5 sm:grid-cols-2">
-          {(
-            [
-              { name: "name", label: "Event name", type: "text" },
-              { name: "location", label: "Booth location", type: "text" },
-              { name: "date", label: "Event date (optional)", type: "date" },
-              {
-                name: "deadline",
-                label: "Preorder deadline (optional)",
-                type: "datetime-local",
-              },
-              {
-                name: "pickup",
-                label: "Pickup guidance (optional)",
-                type: "text",
-              },
-            ] as const
-          ).map((f) => (
-            <label
-              key={f.name}
-              className={`block text-sm font-semibold ${f.name === "pickup" ? "sm:col-span-2" : ""}`}
-            >
-              {f.label}
-              <input
-                {...register(f.name)}
-                type={f.type}
-                className={`${input} mt-2 font-normal`}
-                aria-invalid={!!errors[f.name]}
-                aria-describedby={
-                  errors[f.name] ? `${f.name}-error` : undefined
-                }
-              />
-              {errors[f.name] && (
-                <span
-                  id={`${f.name}-error`}
-                  className="mt-2 block text-xs text-error"
-                >
-                  {errors[f.name]?.message}
-                </span>
-              )}
-            </label>
-          ))}
           <label className="block text-sm font-semibold sm:col-span-2">
             Sales period
             <select
@@ -1358,8 +1351,8 @@ function EventForm() {
           <label className="block text-sm font-semibold sm:col-span-2">QRIS image path or data URL<textarea {...register('qrisImage')} maxLength={850000} className={`${input} mt-2 min-h-24`} /><span className="mt-2 block text-xs font-normal text-muted">Use /images/... shared by both frontends, or a PNG/JPEG/WebP data URL. Payment verification remains manual.</span></label>
         </div>
         <div className="mt-7 flex flex-wrap items-center gap-4">
-          <button disabled={!isDirty || !isValid} className={button}>
-            Save event settings <Check size={16} />
+          <button disabled={!isDirty || !isValid || isSubmitting} className={button}>
+            {isSubmitting ? 'Saving…' : 'Save sales settings'} <Check size={16} />
           </button>
           {saveError && (
             <p role="alert" className="text-xs text-error">
@@ -1373,26 +1366,17 @@ function EventForm() {
           )}
         </div>
       </form>
-      <aside className={`${panel} p-6`}>
-        <Sprout className="text-primary" size={26} />
-        <h2 className="mt-4 font-editorial text-2xl">A thoughtful setup.</h2>
-        <p className="mt-4 text-sm leading-relaxed text-muted">
-          Keep the location and pickup guidance clear. Every order is collected
-          at the Delisoy booth.
-        </p>
-        <div className="mt-5 border-t border-border pt-5 text-xs leading-relaxed text-muted">
-           Customer settings refresh automatically. The server checks the preorder deadline. Staff verify QRIS payments in the merchant app.
-        </div>
-      </aside>
     </div>
   );
 }
 
 function Products() {
-  const { workspace, save } = useWorkspace();
+  const { workspace, save, setAvailability } = useWorkspace();
   const [search, setSearch] = useState("");
   const [editing, setEditing] = useState<CatalogProduct>();
   const [confirmClose, setConfirmClose] = useState(false);
+  const [pending, setPending] = useState<string>();
+  const [stockError, setStockError] = useState('');
   return (
     <>
       <section className={panel}>
@@ -1424,6 +1408,7 @@ function Products() {
             />
           </label>
         </div>
+        {stockError && <p role="alert" className="px-5 py-3 text-sm text-error">{stockError}</p>}
         <div className="divide-y divide-border">
           {workspace.catalog
             .filter((p) => p.name.toLowerCase().includes(search.toLowerCase()))
@@ -1457,20 +1442,20 @@ function Products() {
                     role="switch"
                     aria-checked={available}
                     aria-label={`${p.name} available`}
-                    onClick={() =>
-                      void save({
-                        ...workspace,
-                        unavailable: available
-                          ? [...workspace.unavailable, p.id]
-                          : workspace.unavailable.filter((id) => id !== p.id),
-                      }).catch(error=>window.alert(error instanceof Error?error.message:'Save failed.'))
-                    }
+                    disabled={!!pending}
+                    onClick={async () => {
+                      setPending(p.id);
+                      setStockError('');
+                      try { await setAvailability(p.id, !available); }
+                      catch (error) { setStockError(error instanceof Error ? error.message : 'Could not save availability.'); }
+                      finally { setPending(undefined); }
+                    }}
                     className={`${secondary} min-w-36 ${available ? "text-primary" : "text-muted"}`}
                   >
                     <span
                       className={`size-2 rounded-full ${available ? "bg-primary" : "bg-muted"}`}
                     />
-                    {available ? "Available" : "Sold out"}
+                    {pending === p.id ? 'Saving…' : available ? "Available" : "Sold out"}
                   </button>
                 </div>
               );
@@ -1662,10 +1647,10 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
             Walk-in orders are paused. Open the bazaar to begin selling.
           </span>
           <Link
-            href="/event"
+            href="/sales"
             className="inline-flex min-h-11 items-center gap-2 font-semibold"
           >
-            Event settings <ArrowRight size={16} />
+            Sales settings <ArrowRight size={16} />
           </Link>
         </div>
       )}
@@ -1911,7 +1896,7 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
           {workspace.event.qrisImage ? <div className="mt-4 space-y-2">
             <a className="inline-flex min-h-11 items-center text-sm font-semibold underline" href={workspace.event.qrisImage} download="delisoy-qris">Download QRIS code</a>
             <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm"><input type="checkbox" checked={verified} onChange={(e) => setVerifiedOrder(e.target.checked ? paymentFingerprint : undefined)} /> I matched {money(total.total)} in the merchant app.</label>
-          </div> : <p className="mt-3 text-sm text-error">Set a QRIS code in Event &amp; sales before taking orders.</p>}
+          </div> : <p className="mt-3 text-sm text-error">Set a QRIS code in Sales settings before taking orders.</p>}
           {error && (
             <p role="alert" className="mt-4 text-xs text-error">
               {error}
