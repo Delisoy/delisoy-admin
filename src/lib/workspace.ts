@@ -2,7 +2,7 @@ import { z } from "zod";
 import { catalogProductSchema, seedCatalog } from "./catalog.ts";
 
 export const stages = ["Confirmed", "Preparing", "Ready", "Completed"] as const;
-export type Status = (typeof stages)[number] | "Cancelled";
+export type Status = (typeof stages)[number] | "Cancelled" | "AwaitingVerification";
 export const lineSchema = z.object({
   id: z.string(),
   productId: z.string(),
@@ -20,7 +20,7 @@ export const orderSchema = z.object({
   name: z.string(),
   phone: z.string(),
   source: z.enum(["Preorder", "App_Onsite", "Cashier"]),
-  status: z.enum([...stages, "Cancelled"]),
+  status: z.enum([...stages, "Cancelled", "AwaitingVerification"]),
   payment: z.enum(["Unpaid", "Paid"]),
   // Customer uploaded a payment screenshot (still waiting for staff while payment is Unpaid).
   paymentProof: z.object({ uploadedAt: z.string() }).optional(),
@@ -103,12 +103,13 @@ export function costs(
   return { subtotal, packaging, tax, total: subtotal + packaging + tax };
 }
 export function nextStatus(status: Status): Status | undefined {
-  return status === "Cancelled"
+  return status === "Cancelled" || status === "AwaitingVerification"
     ? undefined
     : stages[stages.indexOf(status) + 1];
 }
 export const statusLabel = (status: Status) =>
   ({
+    AwaitingVerification: "Awaiting verification",
     Confirmed: "Received",
     Preparing: "Preparing",
     Ready: "Ready for pickup",

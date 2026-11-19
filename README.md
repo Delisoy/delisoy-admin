@@ -18,7 +18,7 @@ Open http://localhost:3002.
 - `/`: order counts, recorded demo payments, latest orders, popular items, activity.
 - `/orders`: search and filter orders; inspect items, record manual payments, advance preparation, cancel with a reason, export CSV.
 - `/pos`: product customization, Build Your Bowl, quantity controls, customer details, order creation.
-- `/preparation`: oldest-first received/preparing/ready queues, explicit transitions, payment check before completion.
+- The old `/preparation` URL redirects to `/orders`. The active queue starts with orders awaiting QRIS verification; verify and advance from the detail view.
 - `/products`: add/edit product details, prices, images, allowed sugar/ice levels and defaults, default temperature/base, topping choices and limits, visibility, and availability. POS reads saved configuration.
 
 Images accept PNG/JPEG/WebP up to 600 KB and 4096 × 4096. They remain in browser storage; storage failures keep the editor open and preserve existing saved records. Sugar defaults must match allowed levels. Ice is omitted for Warm orders. Existing orders keep their snapshots. Shared topping creation, pricing, and image management still require a separate option editor; this version selects from existing topping choices.

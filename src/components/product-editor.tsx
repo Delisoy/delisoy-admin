@@ -1,26 +1,22 @@
 "use client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import Image from "next/image";
 import {
   catalogProductSchema,
   iceOptions,
+  productCategories,
+  type CatalogChoice,
   type CatalogProduct,
 } from "@/lib/catalog";
-import { toppings, products } from "@/data/products";
 import { money } from "@/lib/workspace";
 import { OptionChips } from "./option-chips";
+import { CatalogImageField, uploadCatalogImage } from './catalog-image-field';
 
 const input =
   "mt-2 min-h-11 w-full rounded-xl border border-border bg-surface px-3 text-base font-normal transition-colors duration-fast focus:outline-2 focus:outline-ring disabled:bg-soft disabled:text-muted";
 const button =
   "min-h-11 rounded-full border border-border bg-surface px-5 text-sm font-semibold transition-colors duration-fast motion-reduce:transition-none hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-40";
-const toppingOptions = [
-  ...new Map(
-    [...toppings, ...products.flatMap((p) => p.customization.toppings)].map(
-      (t) => [t.id, t],
-    ),
-  ).values(),
-];
+const optionLimit = { broth: 20, filling: 20, addon: 100 };
+const blankChoice = (): CatalogChoice => ({ id: crypto.randomUUID(), name: '', description: '', price: 0 });
 const temperatures = (p: CatalogProduct) =>
   p.temperatures ??
   (p.customization.temperature ? (["Cold", "Warm"] as const) : []);
@@ -39,10 +35,8 @@ export function ProductEditor({
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [feedback, setFeedback] = useState("");
-  const [search, setSearch] = useState("");
   const [priceFocused, setPriceFocused] = useState(false);
   const form = useRef<HTMLFormElement>(null);
-  const fileInput = useRef<HTMLInputElement>(null);
   const parsed = catalogProductSchema.safeParse(draft);
   const issues = parsed.success ? [] : parsed.error.issues;
   useEffect(() => {
@@ -135,51 +129,65 @@ export function ProductEditor({
         : "Temperature options updated.",
     );
   }
-  async function upload(file?: File) {
-    if (!file) return;
+  async function upload(file: File, apply: (src: string) => void) {
     setError("");
-    if (
-      !["image/png", "image/jpeg", "image/webp"].includes(file.type) ||
-      file.size > 600 * 1024
-    ) {
-      setError("Choose PNG, JPEG, or WebP up to 600 KB.");
-      return;
-    }
     setBusy(true);
     try {
-      const data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error("Could not read image."));
-        reader.readAsDataURL(file);
-      });
-      const image = new window.Image();
-      image.src = data;
-      await image.decode();
-      if (image.naturalWidth > 4096 || image.naturalHeight > 4096)
-        throw new Error("Image dimensions must not exceed 4096 × 4096.");
-      change({ image: data, imageAlt: draft.imageAlt || draft.name });
-      setFeedback("Image ready. Save changes to keep it.");
+      apply(await uploadCatalogImage(file));
+      setFeedback("Image uploaded. Save changes to publish it.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not read image.");
     } finally {
       setBusy(false);
     }
   }
-  const allToppings = [
-    ...new Map(
-      [...toppingOptions, ...draft.customization.toppings].map((t) => [
-        t.id,
-        t,
-      ]),
-    ).values(),
-  ];
+  const { broths = [], includedFillings, toppings } = draft.customization;
+  const fixedTangyuan = draft.id === 'tang-yuan-soy-bowl' && draft.category === 'Soy Desserts';
+  function updateOptions(kind: keyof typeof optionLimit, update: (rows: CatalogChoice[]) => CatalogChoice[]) {
+    setDirty(true);
+    setError('');
+    setDraft((current) => {
+      const c = current.customization;
+      if (kind === 'broth') {
+        const next = update(c.broths ?? []);
+        return { ...current, customization: { ...c, broths: next, defaultBrothId: next.some(({ id }) => id === c.defaultBrothId) ? c.defaultBrothId : undefined } };
+      }
+      if (kind === 'filling' && c.includedFillings) return { ...current, customization: { ...c, includedFillings: { ...c.includedFillings, choices: update(c.includedFillings.choices) } } };
+      if (kind !== 'addon') return current;
+      const next = update(c.toppings);
+      return { ...current, maxToppings: current.maxToppings === c.toppings.length ? next.length : Math.min(current.maxToppings, next.length), customization: { ...c, toppings: next } };
+    });
+  }
+  function optionRows(kind: keyof typeof optionLimit, rows: CatalogChoice[]) {
+    const label = kind === 'addon' ? 'add-on' : kind;
+    return <div className="space-y-3">
+      {!rows.length && <p className="text-sm text-muted">No {label} options yet.</p>}
+      {rows.map((option, index) => {
+        const patch = (value: Partial<CatalogChoice>) => updateOptions(kind, (list) => list.map((row) => row.id === option.id ? { ...row, ...value } : row));
+        return <details key={option.id} className="rounded-lg border border-border bg-surface p-3">
+          <summary className="min-h-11 cursor-pointer py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-ring">{option.name || `New ${label} ${index + 1}`}{kind === 'addon' && option.name ? ` · +${money(option.price)}` : ''}</summary>
+          <div className="grid gap-3 pt-2 sm:grid-cols-2">
+            <label className="text-sm font-semibold">Option name<input className={input} maxLength={160} value={option.name} onChange={(e) => patch({ name: e.target.value })} /></label>
+            {kind === 'addon' && <>
+              <label className="text-sm font-semibold">Additional price (Rp)<input className={input} type="number" inputMode="numeric" min={0} max={10000000} value={option.price} onChange={(e) => patch({ price: Number(e.target.value) })} /></label>
+              <label className="text-sm font-semibold">Portion label<input className={input} maxLength={60} placeholder="e.g. 1 pc" value={option.portion ?? ''} onChange={(e) => patch({ portion: e.target.value || undefined })} /></label>
+            </>}
+            <label className="text-sm font-semibold">Option description<input className={input} maxLength={1000} value={option.description} onChange={(e) => patch({ description: e.target.value })} /></label>
+            <div className="sm:col-span-2"><CatalogImageField image={option.image} kind={kind} busy={busy} onChange={(image) => patch({ image })} onUpload={(file) => upload(file, (image) => patch({ image }))} /></div>
+          </div>
+          <button type="button" className={`${button} mt-3 cursor-pointer`} aria-label={`Remove ${option.name || label}`} onClick={() => updateOptions(kind, (list) => list.filter(({ id }) => id !== option.id))}>Remove {label}</button>
+        </details>;
+      })}
+      <button type="button" className={`${button} cursor-pointer disabled:cursor-not-allowed`} disabled={rows.length >= optionLimit[kind]} onClick={() => updateOptions(kind, (list) => [...list, blankChoice()])}>Add {label}</button>
+    </div>;
+  }
   return (
     <form
       ref={form}
       className="space-y-7"
       onSubmit={async (e) => {
         e.preventDefault();
+        if (busy) return;
         if (!parsed.success) {
           setError("Check highlighted fields.");
           return;
@@ -249,13 +257,7 @@ export function ProductEditor({
                 })
               }
             >
-              {[
-                "Soy Milk",
-                "Soy Tea",
-                "Soy Pudding",
-                "Tang Yuan",
-                "Toppings",
-              ].map((c) => (
+              {productCategories.filter((category, index) => index < 2 || category === draft.category).map((c) => (
                 <option key={c}>{c}</option>
               ))}
             </select>,
@@ -311,7 +313,7 @@ export function ProductEditor({
             checked={draft.active}
             onChange={(e) => change({ active: e.target.checked })}
           />
-          Visible in POS catalog
+          Visible on the customer menu and POS
         </label>
         <p className="text-xs text-muted">
           Hide discontinued products here. Use Available / Sold out on the
@@ -320,61 +322,10 @@ export function ProductEditor({
       </fieldset>
       <fieldset className="space-y-4 border-t border-border pt-5">
         <legend className="font-editorial text-2xl">Product image</legend>
-        <div className="rounded-2xl border border-dashed border-border bg-soft p-4">
-          {draft.image ? (
-            <Image
-              src={draft.image}
-              alt={draft.imageAlt || draft.name}
-              width={480}
-              height={200}
-              unoptimized={draft.image.startsWith("data:")}
-              className="mb-4 h-40 w-full object-contain"
-            />
-          ) : (
-            <p className="py-8 text-center text-sm text-muted">
-              Add a clear photo of your product.
-            </p>
-          )}
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              className={button}
-              onClick={() => fileInput.current?.click()}
-            >
-              {busy
-                ? "Reading image…"
-                : draft.image
-                  ? "Replace image"
-                  : "Choose image"}
-            </button>
-            {draft.image && (
-              <button
-                type="button"
-                disabled={busy}
-                className={button}
-                onClick={() => change({ image: undefined })}
-              >
-                Remove image
-              </button>
-            )}
-          </div>
-        </div>
-        <input
-          ref={fileInput}
-          aria-label="Upload image"
-          type="file"
-          accept="image/png,image/jpeg,image/webp"
-          className="sr-only"
-          tabIndex={-1}
-          onChange={(e) => {
-            void upload(e.target.files?.[0]);
-            e.target.value = "";
-          }}
-        />
+        <CatalogImageField image={draft.image} alt={draft.imageAlt || draft.name} kind="product" busy={busy}
+          onChange={(image) => change({ image })} onUpload={(file) => upload(file, (image) => change({ image, imageAlt: draft.imageAlt || draft.name }))} />
         <p className="text-xs text-muted">
-          PNG, JPEG, WebP · up to 600 KB · 4096 × 4096 maximum. Saved in this
-          browser only.
+          PNG, JPEG, or WebP, up to 600 KB and 4096 × 4096. Changes appear on the menu after saving.
         </p>
         {field(
           "Image description (alt text)",
@@ -544,73 +495,39 @@ export function ProductEditor({
           </select>,
         )}
       <fieldset className="space-y-3 border-t border-border pt-5">
-        <legend className="font-editorial text-2xl">Allowed toppings</legend>
-        <label className="block text-sm font-semibold">
-          Find a topping
-          <input
-            type="search"
-            className={input}
-            value={search}
-            placeholder="Search topping name"
-            onChange={(e) => setSearch(e.target.value)}
-          />
+        <legend className="font-editorial text-2xl">Broth</legend>
+        <p className="text-xs text-muted">When options are listed, customers choose one broth at no extra charge.</p>
+        {optionRows('broth', broths)}
+        {!!broths.length && <label className="block text-sm font-semibold">Default broth
+          <select className={input} value={draft.customization.defaultBrothId ?? ''} onChange={(e) => change({ customization: { ...draft.customization, defaultBrothId: e.target.value || undefined } })}>
+            <option value="">No default (customer chooses)</option>
+            {broths.map(({ id, name }) => <option key={id} value={id}>{name || 'Unnamed broth'}</option>)}
+          </select>
+        </label>}
+      </fieldset>
+      <fieldset className="space-y-3 border-t border-border pt-5">
+        <legend className="font-editorial text-2xl">Included fillings</legend>
+        <label className="flex min-h-11 items-center gap-3 text-sm">
+          <input type="checkbox" className="size-5 accent-primary" checked={!!includedFillings} disabled={fixedTangyuan}
+            onChange={(e) => change({ customization: { ...draft.customization, includedFillings: e.target.checked ? { label: 'Choose fillings', requiredTotal: 3, choices: [] } : undefined } })} />
+          Require a filling selection
         </label>
-        <p className="text-xs text-muted">
-          {draft.customization.toppings.length} selected · additional prices
-          shown below
-        </p>
-        <div className="max-h-72 overflow-y-auto rounded-xl border border-border">
-          {allToppings
-            .filter((t) => t.name.toLowerCase().includes(search.toLowerCase()))
-            .map((t) => (
-              <label
-                key={t.id}
-                className="flex min-h-14 items-center gap-3 border-b border-border p-3 text-sm last:border-0"
-              >
-                <input
-                  type="checkbox"
-                  className="size-5 shrink-0 accent-primary"
-                  checked={draft.customization.toppings.some(
-                    (c) => c.id === t.id,
-                  )}
-                  onChange={(e) => {
-                    const choices = e.target.checked
-                      ? [...draft.customization.toppings, t]
-                      : draft.customization.toppings.filter(
-                          (c) => c.id !== t.id,
-                        );
-                    change({
-                      customization: {
-                        ...draft.customization,
-                        toppings: choices,
-                      },
-                      maxToppings: Math.min(draft.maxToppings, choices.length),
-                    });
-                  }}
-                />
-                {t.image && (
-                  <Image
-                    src={t.image}
-                    alt=""
-                    width={36}
-                    height={36}
-                    className="size-9 rounded-lg object-cover"
-                  />
-                )}
-                <span className="flex-1">{t.name}</span>
-                <span className="text-xs text-muted">+{money(t.price)}</span>
-              </label>
-            ))}
-          {!allToppings.some((t) =>
-            t.name.toLowerCase().includes(search.toLowerCase()),
-          ) && (
-            <p className="p-4 text-sm text-muted">
-              No matching toppings. Try another name.
-            </p>
-          )}
-        </div>
+        {includedFillings && <>
+          <p className="text-xs text-muted">Fillings can be mixed or repeated. Paid add-ons never count toward this total.</p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-sm font-semibold">Group label<input className={input} maxLength={80} value={includedFillings.label} onChange={(e) => change({ customization: { ...draft.customization, includedFillings: { ...includedFillings, label: e.target.value } } })} /></label>
+            <label className="text-sm font-semibold">Required total<input className={input} type="number" min={1} max={20} inputMode="numeric" readOnly={fixedTangyuan} value={includedFillings.requiredTotal} onChange={(e) => change({ customization: { ...draft.customization, includedFillings: { ...includedFillings, requiredTotal: Number(e.target.value) } } })} /></label>
+          </div>
+          {optionRows('filling', includedFillings.choices)}
+        </>}
+      </fieldset>
+      <fieldset className="space-y-3 border-t border-border pt-5">
+        <legend className="font-editorial text-2xl">Paid add-ons</legend>
+        <p className="text-xs text-muted">One portion per listed choice. Removing a choice only removes it from this product.</p>
+        {optionRows('addon', toppings)}
+        {!!toppings.length && (
         <div>
-          <p className="text-sm font-semibold">Maximum toppings per item</p>
+          <p className="text-sm font-semibold">Maximum different add-ons per item</p>
           <div className="mt-2 inline-flex items-center rounded-full border border-border">
             <button
               type="button"
@@ -644,6 +561,7 @@ export function ProductEditor({
             to disable topping selection.
           </p>
         </div>
+        )}
       </fieldset>
       <section className="rounded-xl bg-soft p-4 text-xs leading-relaxed">
         <h3 className="mb-2 font-semibold">POS preview · defaults</h3>
@@ -658,8 +576,9 @@ export function ProductEditor({
             : ""}
         </p>
         <p>
-          {draft.customization.toppings.length} toppings allowed · choose up to{" "}
-          {draft.maxToppings}
+          {broths.length > 0 ? `Broth: ${broths.find(({ id }) => id === draft.customization.defaultBrothId)?.name || 'Customer chooses one'}` : 'No broth choice'}
+          {includedFillings ? ` · ${includedFillings.requiredTotal} fillings included` : ''}
+          {` · Up to ${draft.maxToppings} add-ons`}
         </p>
       </section>
       <p role="status" className="text-xs text-primary">
@@ -669,6 +588,9 @@ export function ProductEditor({
         <p role="alert" className="text-sm text-error">
           {error}
         </p>
+      )}
+      {dirty && issues.some((issue) => issue.path[0] === 'customization') && (
+        <p role="status" className="text-sm text-error">{issues.find((issue) => issue.path[0] === 'customization')?.message}</p>
       )}
       <div className="sticky -bottom-6 -mx-6 flex flex-wrap items-center gap-3 border-t border-border bg-surface px-6 py-4">
         <button

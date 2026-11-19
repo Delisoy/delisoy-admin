@@ -33,8 +33,9 @@ import { useForm, useWatch } from "react-hook-form";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { products, broths } from "@/data/products";
-import { type CatalogProduct, seedCatalog } from "@/lib/catalog";
+import { products } from "@/data/products";
+import { newProduct } from '@/lib/catalog';
+import { type CatalogProduct } from "@/lib/catalog";
 import { ProductEditor } from "./product-editor";
 import { OptionChips } from "./option-chips";
 import { SidebarAccount } from "./auth-gate";
@@ -65,12 +66,6 @@ const navigation = [
   { href: "/", id: "overview", label: "Overview", icon: LayoutDashboard },
   { href: "/orders", id: "orders", label: "Orders", icon: ClipboardList },
   { href: "/pos", id: "pos", label: "Point of sale", icon: ShoppingBasket },
-  {
-    href: "/preparation",
-    id: "preparation",
-    label: "Preparation",
-    icon: UtensilsCrossed,
-  },
   { href: "/products", id: "products", label: "Products", icon: Coffee },
   { href: "/event", id: "event", label: "Event & sales", icon: Settings2 },
 ];
@@ -101,7 +96,7 @@ function whatsappLink(order: Order) {
   const digits = order.phone.replace(/\D/g, "");
   const intl = digits.startsWith("0") ? `62${digits.slice(1)}` : digits.startsWith("8") ? `62${digits}` : digits;
   if (!/^628\d{7,12}$/.test(intl)) return null;
-  const number = order.queue ?? order.id;
+  const number = order.queue ? `${order.queue} (${order.id})` : order.id;
   const text = order.status === "Ready"
     ? `Halo ${order.name}, pesanan Delisoy ${number} sudah siap diambil di booth kami. Terima kasih!`
     : `Halo ${order.name}, ini Delisoy. Mengenai pesanan ${number} kamu: `;
@@ -246,8 +241,8 @@ export function Admin({ screen }: { screen: string }) {
   function advance(order: Order) {
     const status = nextStatus(order.status);
     if (!status) return;
-    if (status === "Completed" && order.payment !== "Paid") {
-      setNotice("Record payment before completing this order.");
+    if (order.payment !== "Paid") {
+      setNotice("Verify payment before moving this order forward.");
       return;
     }
     updateOrder(
@@ -439,8 +434,6 @@ export function Admin({ screen }: { screen: string }) {
                       "A little overview of your booth, from first order to final pickup.",
                     orders: "Every order, thoughtfully kept in one place.",
                     pos: "Fresh picks. Personal touches. One easy checkout.",
-                    preparation:
-                      "A clear view of what’s next, what’s cooking, and what’s ready.",
                     event: "Set the scene for your next Delisoy gathering.",
                     products: "Your familiar favorites, ready for the booth.",
                   }[screen]
@@ -485,14 +478,6 @@ export function Admin({ screen }: { screen: string }) {
               )}
               {screen === "orders" && (
                 <Orders orders={orders} onSelect={setSelected} />
-              )}
-              {screen === "preparation" && (
-                <Preparation
-                  orders={orders}
-                  onSelect={setSelected}
-                  onAdvance={(order) => order.status === 'Ready' ? setSelected(order.id) : advance(order)}
-                  saving={saving}
-                />
               )}
               {screen === "pos" && <POS onNotice={setNotice} />}
               {screen === "event" && <EventForm />}
@@ -649,10 +634,10 @@ function Overview({
                 A smooth path to pickup
               </h2>
               <Link
-                href="/preparation"
+                 href="/orders"
                 className="flex min-h-11 items-center gap-1 text-xs font-semibold"
               >
-                Open preparation <ArrowUpRight size={15} />
+                 Open order queue <ArrowUpRight size={15} />
               </Link>
             </div>
             <div className="grid grid-cols-2 gap-5 p-6 md:grid-cols-4">
@@ -843,45 +828,36 @@ function Orders({
   onSelect: (id: string) => void;
 }) {
   const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("All");
+  const [status, setStatus] = useState("Active");
   const [source, setSource] = useState("All");
   const [payment, setPayment] = useState("All");
   const [method, setMethod] = useState("All");
+  const matchesStage = (o: Order, stage: string) => stage === 'All' || (stage === 'Active' ? !['Completed', 'Cancelled'].includes(o.status) : o.status === stage);
+  const priority = (o: Order) => o.status === 'AwaitingVerification' ? 0 : ['Confirmed','Preparing','Ready'].includes(o.status) ? 1 : 2;
   const filtered = orders.filter(
     (o) =>
-      (status === "All" || o.status === status) &&
+      matchesStage(o, status) &&
       (source === "All" || o.source === source) &&
       (payment === "All" || paymentState(o) === payment) &&
       (method === "All" || (o.payment === "Paid" && o.method === method)) &&
       `${o.queue ?? ""} ${o.id} ${o.name} ${o.phone}`
         .toLowerCase()
         .includes(search.toLowerCase()),
-  ).sort((a, b) => b.date.localeCompare(a.date));
+  ).sort((a, b) => priority(a) - priority(b) || (priority(a) < 2 ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date)));
   return (
     <>
-    <div className="mb-6 grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-border bg-border sm:grid-cols-3 xl:grid-cols-5">
-      {[
-        { label: 'Not started', count: orders.filter(o => o.status === 'Confirmed').length },
-        { label: 'Preparing', count: orders.filter(o => o.status === 'Preparing').length },
-        { label: 'Ready for pickup', count: orders.filter(o => o.status === 'Ready').length },
-        { label: 'Payment to check', count: orders.filter(o => paymentState(o) === 'Check' && o.status !== 'Cancelled').length, filter: 'Check' },
-        { label: 'Unpaid · no proof yet', count: orders.filter(o => paymentState(o) === 'Unpaid' && !['Completed', 'Cancelled'].includes(o.status)).length, filter: 'Unpaid' },
-      ].map(item => item.filter
-        ? <button key={item.label} type="button" onClick={() => { setPayment(item.filter); setStatus('All'); }} aria-pressed={payment === item.filter} className={`p-5 text-left transition-colors hover:bg-soft focus-visible:outline-2 focus-visible:outline-ring ${payment === item.filter ? 'bg-soft' : 'bg-surface'}`}><p className="text-xs text-muted">{item.label}</p><p className={`mt-3 text-3xl font-semibold tabular-nums ${item.filter === 'Check' && item.count ? 'text-[#8a5a00]' : ''}`}>{item.count}</p><p className="mt-1 text-[11px] text-muted">Tap to filter</p></button>
-        : <div key={item.label} className="bg-surface p-5"><p className="text-xs text-muted">{item.label}</p><p className="mt-3 text-3xl font-semibold tabular-nums">{item.count}</p></div>)}
-    </div>
     <section className={panel}>
       <div className="flex flex-wrap gap-1 border-b border-border p-3">
-        {["All", ...stages, "Cancelled"].map((s) => (
+        {["Active", "AwaitingVerification", ...stages, "Cancelled", "All"].map((s) => (
           <button
             key={s}
             onClick={() => setStatus(s)}
             aria-pressed={status === s}
             className={`min-h-11 rounded-lg px-4 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-ring ${status === s ? "bg-primary text-surface" : "text-muted hover:bg-soft"}`}
           >
-            {s === "All" ? "All orders" : statusLabel(s as Status)}{" "}
+            {s === "All" ? "All orders" : s === 'Active' ? 'Active queue' : statusLabel(s as Status)}{" "}
             <span className="ml-1 opacity-65">
-              {orders.filter((o) => s === "All" || o.status === s).length}
+              {orders.filter((o) => matchesStage(o, s)).length}
             </span>
           </button>
         ))}
@@ -927,14 +903,14 @@ function Orders({
         </label>
         <label><span className="sr-only">Recorded payment method</span><select className={`${input} w-auto text-sm`} value={method} onChange={e => setMethod(e.target.value)}><option value="All">All payment methods</option><option value="Cash">Paid · Cash</option><option value="QRIS">Paid · QRIS</option></select></label>
         {(search || method !== "All" ||
-          status !== "All" ||
+          status !== "Active" ||
           source !== "All" ||
           payment !== "All") && (
           <button
             className={secondary}
             onClick={() => {
               setSearch("");
-              setStatus("All");
+              setStatus("Active");
               setSource("All");
               setPayment("All");
               setMethod("All");
@@ -946,7 +922,7 @@ function Orders({
       </div>
       <OrderTable orders={filtered} onSelect={onSelect} />
       <div className="border-t border-border px-5 py-4 text-xs text-muted">
-        Showing {filtered.length} of {orders.length} orders · newest first
+        Showing {filtered.length} of {orders.length} orders · awaiting verification first
       </div>
     </section>
     </>
@@ -992,7 +968,7 @@ function OrderDetail({
     }
   }
   const [pickupConfirm, setPickupConfirm] = useState(false);
-  const [method, setMethod] = useState<Order["method"]>(order.method);
+  const method = order.method;
   const total = costs(order.items,order.costs);
   const next = nextStatus(order.status);
   const whatsapp = whatsappLink(order);
@@ -1006,7 +982,7 @@ function OrderDetail({
             {new Date(order.date).toLocaleString("en-GB")}
           </p>
           <p className="mt-1 text-xs text-muted">
-            {order.phone || "No phone recorded"}
+            WhatsApp: {order.phone || "No phone recorded"}
           </p>
           {whatsapp && (
             <a
@@ -1087,7 +1063,7 @@ function OrderDetail({
         <p className="mt-3 text-xs leading-relaxed text-muted">
           {order.paymentProof && order.payment === "Unpaid"
             ? `Find a QRIS payment of ${money(total.total)} around ${time(order.paymentProof.uploadedAt)} in the merchant app, then confirm.`
-            : "Check the merchant app (QRIS) or the cash before recording a payment."}
+             : order.method === 'Cash' ? 'Legacy cash order.' : 'Only confirm after matching the payment in the merchant app.'}
         </p>
         {order.payment === "Unpaid" && order.status !== "Cancelled" && (
           order.paymentProof ? (
@@ -1115,30 +1091,17 @@ function OrderDetail({
                 <button
                   className={button}
                   disabled={saving}
-                  onClick={() => onUpdate({ payment: "Paid", method: "QRIS" }, `${order.queue ?? order.id}: QRIS payment confirmed from screenshot.`)}
+                   onClick={() => onUpdate({ payment: "Paid", method: "QRIS" }, `${order.queue ?? order.id}: QRIS verified and marked received.`)}
                 >
-                  <Check size={16} /> Confirm QRIS payment
+                   <Check size={16} /> Verify payment &amp; mark received
                 </button>
                 <button className={secondary} onClick={() => setRejecting(true)}>Reject screenshot</button>
               </div>
             )
-          ) : (
+           ) : order.method === 'Cash' ? (
             <>
             {paymentConfirm ? (
               <div className="mt-4 space-y-3">
-                <label className="block text-xs">
-                  Payment method
-                  <select
-                    className={`${input} mt-2`}
-                    value={method}
-                    onChange={(e) =>
-                      setMethod(e.target.value as Order["method"])
-                    }
-                  >
-                    <option>QRIS</option>
-                    <option>Cash</option>
-                  </select>
-                </label>
                 <p className="text-xs">
                   Confirm you checked receipt of {money(total.total)}. Method:{" "}
                   {method}. This is a manual record, not automatic verification.
@@ -1173,7 +1136,7 @@ function OrderDetail({
               </button>
             )}
             </>
-          )
+           ) : <p className="mt-3 text-xs text-muted">No proof on file. Ask the customer for a screenshot or cancel if payment failed.</p>
         )}
         {rejectError && <p role="alert" className="mt-2 text-xs text-error">{rejectError}</p>}
       </div>
@@ -1188,7 +1151,7 @@ function OrderDetail({
         {next && (
           <button
             className={button}
-            disabled={saving || (next === "Completed" && order.payment !== "Paid")}
+             disabled={saving || order.payment !== "Paid"}
             onClick={() => next === 'Completed' ? setPickupConfirm(true) : onAdvance()}
           >
             {saving ? 'Saving…' : next === 'Completed' ? 'Review pickup' : next === 'Preparing' ? 'Start preparing' : 'Mark ready'} <ArrowRight size={16} />
@@ -1243,117 +1206,6 @@ function OrderDetail({
         </form>
       )}
     </Modal>
-  );
-}
-
-function Preparation({
-  orders,
-  saving,
-  onSelect,
-  onAdvance,
-}: {
-  orders: Order[];
-  saving: boolean;
-  onSelect: (id: string) => void;
-  onAdvance: (order: Order) => void;
-}) {
-  const [tab, setTab] = useState<Status>("Confirmed");
-  return (
-    <>
-      <p className="mb-5 text-sm leading-6 text-muted">Oldest orders first. Payment is required before pickup. Picked-up orders are available in <Link href="/orders" className="font-semibold text-primary underline underline-offset-4">Orders history</Link>.</p>
-      <div className="mb-5 flex flex-wrap gap-2 lg:hidden">
-        {stages.slice(0, 3).map((s) => (
-          <button
-            key={s}
-            className={tab === s ? button : secondary}
-            onClick={() => setTab(s)}
-          >
-            {statusLabel(s)}
-          </button>
-        ))}
-      </div>
-      <div className="grid gap-5 lg:grid-cols-3">
-        {stages.slice(0, 3).map((s) => {
-          const list = orders
-            .filter((o) => o.status === s)
-            .sort((a, b) => a.date.localeCompare(b.date));
-          return (
-            <section
-              key={s}
-              className={`${tab !== s ? "hidden lg:block" : ""} min-w-0 rounded-2xl border border-border bg-cream/50 p-3`}
-            >
-              <div className="flex items-center justify-between p-2 pb-4">
-                <h2 className="text-sm font-semibold">{statusLabel(s)}</h2>
-                <span className="rounded-full bg-surface px-2.5 py-1 text-xs">
-                  {list.length}
-                </span>
-              </div>
-              <div className="space-y-3">
-                {list.map((o) => (
-                  <article key={o.id} className={`${panel} p-4`}>
-                    <div className="flex items-center justify-between">
-                      <button
-                        onClick={() => onSelect(o.id)}
-                        className="min-h-11 font-semibold text-primary"
-                      >
-                        {o.queue ?? o.id}
-                      </button>
-                      <span className="text-xs text-muted">{time(o.date)}</span>
-                    </div>
-                    <p className="text-xs text-muted">
-                      {o.name} · {sourceLabel(o.source)}
-                    </p>
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2"><PaymentStatus order={o} /><span className="text-xs text-muted">{Math.max(0, Math.floor((Date.now() - new Date(o.date).getTime()) / 60000))} min since received</span></div>
-                    <div className="my-4 space-y-4 border-y border-border py-4">
-                      {o.items.map((i) => (
-                        <div key={i.id}>
-                          <p className="text-sm font-semibold">
-                            {i.quantity}× {i.name}
-                          </p>
-                          <p className="mt-1 text-xs leading-relaxed text-muted">
-                            {i.summary}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                    {o.note && (
-                      <p className="mb-4 rounded-lg bg-soft p-3 text-xs">
-                        {o.note}
-                      </p>
-                    )}
-                    <button
-                      onClick={() => onAdvance(o)}
-                      disabled={saving || (s === "Ready" && o.payment !== "Paid")}
-                      className={`${s === "Ready" ? button : secondary} w-full text-xs`}
-                    >
-                      {s === "Confirmed"
-                        ? "Start preparing"
-                        : s === "Preparing"
-                          ? "Ready for pickup"
-                           : "Review pickup"}
-                      <ArrowRight size={14} />
-                    </button>
-                    {s === "Ready" && o.payment !== "Paid" && (
-                      <button
-                        className="mt-2 min-h-11 w-full text-xs text-error underline"
-                        onClick={() => onSelect(o.id)}
-                      >
-                        Record payment · pickup blocked
-                      </button>
-                    )}
-                  </article>
-                ))}
-                {!list.length && (
-                  <Empty title="All clear">
-                    Orders will appear here when they reach this stage.
-                  </Empty>
-                )}
-              </div>
-            </section>
-          );
-        })}
-      </div>
-    </>
   );
 }
 
@@ -1529,7 +1381,7 @@ function EventForm() {
           at the Delisoy booth.
         </p>
         <div className="mt-5 border-t border-border pt-5 text-xs leading-relaxed text-muted">
-          Customer settings refresh automatically. Preorder deadline is checked by server. QRIS/Cash verification remains manual.
+           Customer settings refresh automatically. The server checks the preorder deadline. Staff verify QRIS payments in the merchant app.
         </div>
       </aside>
     </div>
@@ -1556,15 +1408,7 @@ function Products() {
             className={button}
             onClick={() => {
               setConfirmClose(false);
-              setEditing({
-                ...seedCatalog()[0],
-                id: crypto.randomUUID(),
-                name: "New product",
-                shortName: "New product",
-                description: "",
-                image: undefined,
-                imageAlt: "",
-              });
+              setEditing(newProduct());
             }}
           >
             Add product <Plus size={16} />
@@ -1641,7 +1485,7 @@ function Products() {
         )}
       </section>
       {editing && (
-        <Modal title="Product editor" onClose={() => setConfirmClose(true)}>
+        <Modal title={workspace.catalog.some(({ id }) => id === editing.id) ? 'Edit product' : 'Add product'} onClose={() => setConfirmClose(true)}>
           <ProductEditor
             key={editing.id}
             product={editing}
@@ -1701,7 +1545,7 @@ function ProductImage({
           fill
           sizes="56px"
           className="object-cover"
-          unoptimized={product.image.startsWith("data:")}
+          unoptimized={product.image.startsWith("data:") || product.image.startsWith('/api/catalog-images/')}
         />
       ) : (
         <Coffee size={24} className="m-4 text-primary" />
@@ -1721,9 +1565,12 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [mobileCart, setMobileCart] = useState(false);
+  const [verifiedOrder, setVerifiedOrder] = useState<string>();
   const submitting = useRef(false);
   const pendingRequest = useRef<{body:string;key:string}>({body:'',key:crypto.randomUUID()});
   const total = costs(cart, undefined, workspace.event);
+  const paymentFingerprint = JSON.stringify([total.total, cart, name, phone, workspace.event.qrisImage]);
+  const verified = verifiedOrder === paymentFingerprint;
   const open = workspace.event.period === "Bazar_Open";
   const catalog = workspace.catalog.filter((p) => p.active);
   function add(line: Line) {
@@ -1747,16 +1594,11 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
       );
       return;
     }
-    if (
-      phone &&
-      (!/^\+?[\d\s()-]{8,20}$/.test(phone) ||
-        phone.replace(/\D/g, "").length < 8)
-    ) {
-      setError(
-        "Enter a valid phone number or leave it blank for walk-in orders.",
-      );
+    if (!/^\+?[\d\s()-]+$/.test(phone.trim()) || !/^(?:0|62)?8\d{7,12}$/.test(phone.replace(/\D/g, ''))) {
+      setError('Enter a valid Indonesian WhatsApp number.');
       return;
     }
+    if (!workspace.event.qrisImage || !verified) { setError('Verify the QRIS payment before creating this order.'); return; }
     if (
       cart.some(
         (i) =>
@@ -1780,10 +1622,11 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
         phone: phone.trim(),
         source: "Cashier",
         status: "Confirmed",
-        payment: "Unpaid",
+        payment: "Paid",
         method: "QRIS",
         date: new Date().toISOString(),
         items: cart,
+        costs: { ...total, discount: 0, delivery: 0 },
         note: note.trim(),
       };
       await save({
@@ -1799,13 +1642,14 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
         ].slice(0, 60),
       });
       setCart([]);
+      setVerifiedOrder(undefined);
       setName("");
       setPhone("");
       setNote("");
       pendingRequest.current={body:'',key:crypto.randomUUID()};
-      onNotice(`${order.id} created. Open Orders to record payment.`);
-    } catch {
-      setError("Could not save this order. Your bag has been kept.");
+      onNotice('QRIS order created. Open Orders to start preparing.');
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not save this order. Your bag has been kept.");
     } finally {
       submitting.current = false;
     }
@@ -1852,7 +1696,7 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
             />
           </label>
           <div className="my-5 flex flex-wrap gap-2">
-            {["All", "Soy Milk", "Soy Tea", "Soy Pudding", "Tang Yuan"].map(
+            {["All", ...new Set(catalog.map(({ category }) => category))].map(
               (c) => (
                 <button
                   key={c}
@@ -1884,7 +1728,7 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
                       <Image
                         src={p.image}
                         alt={p.imageAlt || p.name}
-                        unoptimized={p.image.startsWith("data:")}
+                        unoptimized={p.image.startsWith("data:") || p.image.startsWith('/api/catalog-images/')}
                         fill
                         sizes="(max-width: 768px) 45vw, 240px"
                         className="object-cover"
@@ -1910,7 +1754,6 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
                     <div className="mt-3 flex items-center justify-between">
                       <span className="text-xs font-semibold">
                         {money(p.price)}
-                        {p.id === "custom-bowl" ? "+" : ""}
                       </span>
                       <span className="flex size-8 items-center justify-center rounded-full bg-primary text-surface">
                         <Plus size={16} />
@@ -2026,13 +1869,11 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
               />
             </label>
             <label className="block text-xs font-semibold">
-              Phone{" "}
-              <span className="font-normal text-muted">
-                (optional for walk-ins)
-              </span>
+               WhatsApp number
               <input
                 type="tel"
-                maxLength={20}
+                 maxLength={32}
+                 required
                 className={`${input} mt-2`}
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
@@ -2067,17 +1908,17 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
               <span>{money(total.total)}</span>
             </p>
           </div>
-          <p className="mt-3 text-[10px] leading-relaxed text-muted">
-            Server validates final pricing. Payment is recorded
-            separately after creating an order.
-          </p>
+          {workspace.event.qrisImage ? <div className="mt-4 space-y-2">
+            <a className="inline-flex min-h-11 items-center text-sm font-semibold underline" href={workspace.event.qrisImage} download="delisoy-qris">Download QRIS code</a>
+            <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm"><input type="checkbox" checked={verified} onChange={(e) => setVerifiedOrder(e.target.checked ? paymentFingerprint : undefined)} /> I matched {money(total.total)} in the merchant app.</label>
+          </div> : <p className="mt-3 text-sm text-error">Set a QRIS code in Event &amp; sales before taking orders.</p>}
           {error && (
             <p role="alert" className="mt-4 text-xs text-error">
               {error}
             </p>
           )}
           <button
-            disabled={!cart.length || !open}
+            disabled={!cart.length || !open || !workspace.event.qrisImage || !verified}
             className={`${button} mt-5 w-full`}
           >
             Create order <ArrowRight size={16} />
@@ -2104,14 +1945,14 @@ function Customize({
   onClose: () => void;
   onAdd: (line: Line) => void;
 }) {
-  const bowl = product.id === "custom-bowl";
   const customizable = !!product.customization.temperature;
   const [base, setBase] = useState(
     product.customization.defaultBase ??
       product.customization.bases[0]?.id ??
       "",
   );
-  const [broth, setBroth] = useState("classic");
+  const [broth, setBroth] = useState(product.customization.defaultBrothId ?? '');
+  const [fillings, setFillings] = useState<Record<string, number>>({});
   const [temperature, setTemperature] = useState(
     product.customization.temperature ?? "Cold",
   );
@@ -2122,13 +1963,14 @@ function Customize({
   const [selected, setSelected] = useState<string[]>([]);
   const [note, setNote] = useState("");
   const choices = product.customization.toppings;
+  const broths = product.customization.broths ?? [];
+  const group = product.customization.includedFillings;
+  const filled = Object.values(fillings).reduce((sum, n) => sum + n, 0);
   const baseChoice = product.customization.bases.find((b) => b.id === base);
   const brothChoice = broths.find((b) => b.id === broth);
+  const valid = (!broths.length || !!brothChoice) && (!group || filled === group.requiredTotal);
   const price =
-    (bowl
-      ? (baseChoice?.price ?? 0)
-      : product.price + (baseChoice?.price ?? 0)) +
-    (bowl ? (brothChoice?.price ?? 0) : 0) +
+    product.price + (baseChoice?.price ?? 0) +
     choices
       .filter((t) => selected.includes(t.id))
       .reduce((s, t) => s + t.price, 0);
@@ -2145,16 +1987,17 @@ function Customize({
         className="mt-6 space-y-5"
         onSubmit={(e) => {
           e.preventDefault();
+          if (!valid) return;
+          const selectedFillings = Object.entries(fillings).filter(([, quantity]) => quantity > 0).map(([id, quantity]) => ({ id, quantity }));
           const summary =
             [
               baseChoice?.name,
-              bowl ? brothChoice?.name : "",
+              brothChoice?.name,
+              group && `Included: ${selectedFillings.map(({ id, quantity }) => `${quantity} × ${group.choices.find((choice) => choice.id === id)?.name}`).join(', ')}`,
               customizable ? temperature : "",
               product.sugarLevels.length ? `${sweetness}% sweetness` : "",
               temperature === "Cold" && product.iceLevels.length ? ice : "",
-              ...choices
-                .filter((t) => selected.includes(t.id))
-                .map((t) => t.name),
+              selected.length ? `Add-ons: ${choices.filter((t) => selected.includes(t.id)).map((t) => t.portion ? `${t.name} (${t.portion})` : t.name).join(', ')}` : '',
               note.trim(),
             ]
               .filter(Boolean)
@@ -2166,13 +2009,13 @@ function Customize({
             summary,
             price,
             quantity: 1,
-            selection: {kind:bowl?'bowl':'product',baseId:base||undefined,brothId:bowl?broth:undefined,temperature:customizable?temperature:undefined,sweetness:product.sugarLevels.length?Number(sweetness):undefined,ice:temperature==='Cold'&&product.iceLevels.length?ice:undefined,toppings:selected,note:note.trim()},
+            selection: {kind:'product',baseId:base||undefined,brothId:broth||undefined,fillings:selectedFillings.length ? selectedFillings : undefined,temperature:customizable?temperature:undefined,sweetness:product.sugarLevels.length?Number(sweetness):undefined,ice:temperature==='Cold'&&product.iceLevels.length?ice:undefined,toppings:selected,note:note.trim()},
           });
         }}
       >
         {!!product.customization.bases.length && (
           <label className="block text-sm font-semibold">
-            {bowl ? "Bowl base" : "Base"}
+            Base
             <select
               className={`${input} mt-2 font-normal`}
               value={base}
@@ -2186,7 +2029,7 @@ function Customize({
             </select>
           </label>
         )}
-        {bowl && (
+        {!!broths.length && (
           <label className="block text-sm font-semibold">
             Broth
             <select
@@ -2194,14 +2037,27 @@ function Customize({
               value={broth}
               onChange={(e) => setBroth(e.target.value)}
             >
+              <option value="" disabled>Choose a broth</option>
               {broths.map((b) => (
                 <option key={b.id} value={b.id}>
-                  {b.name} · {money(b.price)}
+                  {b.name}
                 </option>
               ))}
             </select>
           </label>
         )}
+        {group && <fieldset className="space-y-2">
+          <legend className="text-sm font-semibold">{group.label}</legend>
+          <p role="status" className="text-sm text-muted">{filled}/{group.requiredTotal} selected per bowl</p>
+          {group.choices.map(({ id, name, image }) => <div key={id} className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-2 text-sm">
+            <span className="flex min-w-0 items-center gap-2">{image && <Image src={image} alt="" width={36} height={36} unoptimized className="size-9 rounded-lg object-cover" />}{name}</span>
+            <div className="flex items-center gap-2">
+              <button type="button" aria-label={`Decrease ${name}`} className={`${secondary} min-w-11 px-2 disabled:cursor-not-allowed`} disabled={!fillings[id]} onClick={() => setFillings((current) => ({ ...current, [id]: Math.max(0, (current[id] ?? 0) - 1) }))}>−</button>
+              <span className="tabular-nums">{fillings[id] ?? 0}</span>
+              <button type="button" aria-label={`Increase ${name}`} className={`${secondary} min-w-11 px-2 disabled:cursor-not-allowed`} disabled={filled >= group.requiredTotal} onClick={() => setFillings((current) => Object.values(current).reduce((sum, n) => sum + n, 0) >= group.requiredTotal ? current : { ...current, [id]: (current[id] ?? 0) + 1 })}>+</button>
+            </div>
+          </div>)}
+        </fieldset>}
         {customizable && (
           <OptionChips
             label="Temperature"
@@ -2228,10 +2084,10 @@ function Customize({
               onSelect={setIce}
             />
           )}
-        {!!choices.length && (
+        {!!choices.length && product.maxToppings > 0 && (
           <fieldset>
             <legend className="mb-2 text-sm font-semibold">
-              Toppings{" "}
+              Paid add-ons{" "}
               <span className="font-normal text-muted">
                 · {selected.length} of {product.maxToppings} selected
               </span>
@@ -2258,7 +2114,8 @@ function Customize({
                       )
                     }
                   />
-                  {t.name}
+                  {t.image && <Image src={t.image} alt="" width={36} height={36} unoptimized className="size-9 rounded-lg object-cover" />}
+                  <span>{t.name}{t.portion && ` (${t.portion})`}</span>
                 </span>
                 <span className="shrink-0 text-muted">+{money(t.price)}</span>
               </label>
@@ -2275,7 +2132,7 @@ function Customize({
             rows={2}
           />
         </label>
-        <button className={`${button} w-full`}>
+        <button disabled={!valid} className={`${button} w-full disabled:cursor-not-allowed`}>
           <Plus size={16} />
           Add to bag · {money(price)}
         </button>

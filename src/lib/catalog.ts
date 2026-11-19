@@ -2,33 +2,32 @@ import { z } from "zod";
 import { products, bowlBases, toppings } from "../data/products.ts";
 
 const choice = z.object({
-  id: z.string().min(1),
-  name: z.string().min(1),
-  description: z.string(),
-  price: z.number().int().nonnegative(),
-  image: z.string().optional(),
+  id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(100),
+  name: z.string().trim().min(1, 'Enter a name for each option.').max(160),
+  description: z.string().max(1000),
+  price: z.number().int().min(0).max(10000000),
+  image: z.string().regex(/^\/(?:images\/(?:[\w-]+\/)*[\w.-]+\.(?:png|jpe?g|webp)|api\/catalog-images\/[a-f0-9]{64})$/i).optional(),
   badge: z.string().optional(),
+  portion: z.string().trim().max(60).optional(),
 });
 const unique = <T>(values: T[]) => new Set(values).size === values.length;
+const choices = z.array(choice).max(100).refine((rows) => unique(rows.map(({ id }) => id)), 'Option IDs must be unique.');
+export type CatalogChoice = z.infer<typeof choice>;
+export const productCategories = ["Soy Drinks", "Soy Desserts", "Soy Milk", "Soy Tea", "Soy Pudding", "Tang Yuan", "Toppings"] as const;
 export const catalogProductSchema = z
   .object({
     id: z.string().min(1),
     name: z.string().trim().min(2).max(80),
     shortName: z.string().trim().min(2).max(60),
     description: z.string().trim().max(300),
-    category: z.enum([
-      "Soy Milk",
-      "Soy Tea",
-      "Soy Pudding",
-      "Tang Yuan",
-      "Toppings",
-    ]),
+    category: z.enum(productCategories),
     price: z.number().int().min(0).max(10000000),
     image: z
       .string()
       .refine(
         (v) =>
           /^\/images\/[\w/.-]+$/.test(v) ||
+          /^\/api\/catalog-images\/[a-f0-9]{64}$/.test(v) ||
           /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(v),
         "Use an uploaded PNG, JPEG, or WebP image.",
       )
@@ -51,8 +50,11 @@ export const catalogProductSchema = z
     customization: z.object({
       temperature: z.enum(["Cold", "Warm"]).optional(),
       defaultBase: z.string().optional(),
-      bases: z.array(choice),
-      toppings: z.array(choice),
+      bases: choices,
+      toppings: choices.refine((rows) => unique(rows.map(({ name }) => name.trim().toLowerCase())), 'Add-on names must be unique.'),
+      broths: choices.optional(),
+      defaultBrothId: z.string().optional(),
+      includedFillings: z.object({ label: z.string().trim().min(1).max(80), requiredTotal: z.number().int().min(1).max(20), choices: choices.refine((rows) => rows.length >= 1 && rows.length <= 20, 'Add between 1 and 20 fillings.') }).optional(),
     }),
   })
   .superRefine((p, ctx) => {
@@ -91,8 +93,15 @@ export const catalogProductSchema = z
       !p.customization.bases.some((b) => b.id === p.customization.defaultBase)
     )
       fail("customization", "Choose an available default base.");
+    const { broths, defaultBrothId, includedFillings } = p.customization;
+    if (defaultBrothId && !broths?.some(({ id }) => id === defaultBrothId)) fail('customization', 'Choose an allowed default broth.');
+    if ([...(broths ?? []), ...(includedFillings?.choices ?? [])].some(({ price }) => price !== 0)) fail('customization', 'Included options must be free.');
+    if (p.id === 'tang-yuan-soy-bowl' && p.category === 'Soy Desserts' && includedFillings?.requiredTotal !== 3) fail('customization', 'Tangyuan Bowl must include exactly 3 pieces.');
   });
 export type CatalogProduct = z.infer<typeof catalogProductSchema>;
+export function newProduct(): CatalogProduct {
+  return { id: crypto.randomUUID(), name: '', shortName: '', description: '', category: 'Soy Drinks', price: 0, imageAlt: '', active: false, sugarLevels: [], defaultSugar: null, iceLevels: [], defaultIce: null, maxToppings: 0, customization: { bases: [], toppings: [] } };
+}
 export const iceOptions = [
   "No ice",
   "Less ice",
