@@ -27,8 +27,11 @@ import {
   UtensilsCrossed,
   Wallet,
   X,
+  MessageCircle,
 } from "lucide-react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
+import { useQueryClient } from "@tanstack/react-query";
+import { api } from "@/lib/api";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { products, broths } from "@/data/products";
 import { type CatalogProduct, seedCatalog } from "@/lib/catalog";
@@ -93,10 +96,28 @@ function Badge({ status }: { status: Status }) {
     </span>
   );
 }
+/** wa.me link with a ready-made message, or null when the order has no usable Indonesian mobile number. */
+function whatsappLink(order: Order) {
+  const digits = order.phone.replace(/\D/g, "");
+  const intl = digits.startsWith("0") ? `62${digits.slice(1)}` : digits.startsWith("8") ? `62${digits}` : digits;
+  if (!/^628\d{7,12}$/.test(intl)) return null;
+  const number = order.queue ?? order.id;
+  const text = order.status === "Ready"
+    ? `Halo ${order.name}, pesanan Delisoy ${number} sudah siap diambil di booth kami. Terima kasih!`
+    : `Halo ${order.name}, ini Delisoy. Mengenai pesanan ${number} kamu: `;
+  return `https://wa.me/${intl}?text=${encodeURIComponent(text)}`;
+}
+/** Paid, screenshot waiting for staff ("Check"), or nothing received yet ("Unpaid"). */
+function paymentState(order: Order): "Paid" | "Check" | "Unpaid" {
+  return order.payment === "Paid" ? "Paid" : order.paymentProof ? "Check" : "Unpaid";
+}
 function PaymentStatus({ order }: { order: Order }) {
+  const state = paymentState(order);
   return <div className="text-xs leading-5">
-    <span className={`font-semibold ${order.payment === 'Paid' ? 'text-primary' : 'text-[#70551c]'}`}>{order.payment === 'Paid' ? `Paid · ${order.method}` : order.hasPaymentProof ? 'Payment awaiting review' : 'Unpaid'}</span>
-    {order.payment === 'Unpaid' && <span className="block tabular-nums text-muted">{money(costs(order.items, order.costs).total)} {order.status === 'Cancelled' ? '· cancelled' : order.hasPaymentProof ? 'to verify' : 'due'}</span>}
+    {state === 'Check'
+      ? <span className="inline-flex items-center gap-1.5 rounded-full bg-gold/25 px-2 py-0.5 font-semibold text-[#5c4410]"><span className="size-1.5 rounded-full bg-[#b07a12]" aria-hidden="true" />Check proof</span>
+      : <span className={`font-semibold ${state === 'Paid' ? 'text-primary' : 'text-[#70551c]'}`}>{state === 'Paid' ? `Paid · ${order.method}` : 'Unpaid'}</span>}
+    {order.payment === 'Unpaid' && <span className="block tabular-nums text-muted">{money(costs(order.items, order.costs).total)} {order.status === 'Cancelled' ? '· cancelled' : state === 'Check' ? 'to confirm' : 'due'}</span>}
   </div>;
 }
 function Empty({ title, children }: { title: string; children: ReactNode }) {
@@ -381,8 +402,8 @@ export function Admin({ screen }: { screen: string }) {
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" id="workspace-content">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-gold/10 px-5 py-2.5 text-xs text-muted md:px-8 xl:px-10">
           <span>
-            <strong>Demo workspace</strong>
-            <span className="mx-2 opacity-40">/</span>Payments recorded manually · no automatic QRIS verification
+            <strong>Bazaar workspace</strong>
+            <span className="mx-2 opacity-40">/</span>Check the merchant app before recording a QRIS payment
           </span>
           <span className="hidden text-[11px] sm:block">
             {ready?'Workspace loaded':'Workspace loading or unavailable'}
@@ -523,6 +544,7 @@ function Overview({
   const active = orders.filter(
     (o) => !["Completed", "Cancelled"].includes(o.status),
   );
+  const toCheck = orders.filter((o) => paymentState(o) === "Check" && o.status !== "Cancelled").length;
   const paid = orders
     .filter((o) => o.payment === "Paid" && o.status !== "Cancelled")
     .reduce((sum, o) => sum + costs(o.items,o.costs).total, 0);
@@ -554,7 +576,7 @@ function Overview({
     {
       label: "Recorded payments",
       value: money(paid),
-      note: "Demo payments · not verified",
+      note: toCheck ? `${toCheck} payment screenshot${toCheck === 1 ? "" : "s"} to check` : "Recorded by staff",
       icon: Wallet,
     },
   ];
@@ -688,7 +710,7 @@ function Overview({
           <section className={`${panel} p-5`}>
             <h2 className="font-semibold">Booth favorites</h2>
             <p className="mt-1 text-xs text-muted">
-              By item quantity · sample orders
+              By item quantity
             </p>
             <div className="mt-5 space-y-5">
               {popular.map((p, i) => (
@@ -782,10 +804,11 @@ function OrderTable({
                   onClick={() => onSelect(o.id)}
                   className="min-h-11 text-left focus-visible:outline-2 focus-visible:outline-primary"
                 >
-                  <span className="font-semibold text-primary">{o.id}</span>
+                  <span className="font-semibold text-primary">{o.queue ?? o.id}</span>
                   <span className="mt-1 block whitespace-nowrap text-[11px] text-muted">
                     {o.name} <span className="px-1 opacity-50">·</span>{" "}
                     {time(o.date)}
+                    {o.queue && <span className="opacity-60"> · {o.id}</span>}
                   </span>
                 </button>
               </td>
@@ -828,21 +851,24 @@ function Orders({
     (o) =>
       (status === "All" || o.status === status) &&
       (source === "All" || o.source === source) &&
-      (payment === "All" || o.payment === payment) &&
+      (payment === "All" || paymentState(o) === payment) &&
       (method === "All" || (o.payment === "Paid" && o.method === method)) &&
-      `${o.id} ${o.name} ${o.phone}`
+      `${o.queue ?? ""} ${o.id} ${o.name} ${o.phone}`
         .toLowerCase()
         .includes(search.toLowerCase()),
   ).sort((a, b) => b.date.localeCompare(a.date));
   return (
     <>
-    <div className="mb-6 grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-border bg-border xl:grid-cols-4">
+    <div className="mb-6 grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-border bg-border sm:grid-cols-3 xl:grid-cols-5">
       {[
         { label: 'Not started', count: orders.filter(o => o.status === 'Confirmed').length },
         { label: 'Preparing', count: orders.filter(o => o.status === 'Preparing').length },
         { label: 'Ready for pickup', count: orders.filter(o => o.status === 'Ready').length },
-        { label: 'Unpaid · active orders', count: orders.filter(o => o.payment === 'Unpaid' && !['Completed', 'Cancelled'].includes(o.status)).length },
-      ].map(item => <div key={item.label} className="bg-surface p-5"><p className="text-xs text-muted">{item.label}</p><p className="mt-3 text-3xl font-semibold tabular-nums">{item.count}</p></div>)}
+        { label: 'Payment to check', count: orders.filter(o => paymentState(o) === 'Check' && o.status !== 'Cancelled').length, filter: 'Check' },
+        { label: 'Unpaid · no proof yet', count: orders.filter(o => paymentState(o) === 'Unpaid' && !['Completed', 'Cancelled'].includes(o.status)).length, filter: 'Unpaid' },
+      ].map(item => item.filter
+        ? <button key={item.label} type="button" onClick={() => { setPayment(item.filter); setStatus('All'); }} aria-pressed={payment === item.filter} className={`p-5 text-left transition-colors hover:bg-soft focus-visible:outline-2 focus-visible:outline-ring ${payment === item.filter ? 'bg-soft' : 'bg-surface'}`}><p className="text-xs text-muted">{item.label}</p><p className={`mt-3 text-3xl font-semibold tabular-nums ${item.filter === 'Check' && item.count ? 'text-[#8a5a00]' : ''}`}>{item.count}</p><p className="mt-1 text-[11px] text-muted">Tap to filter</p></button>
+        : <div key={item.label} className="bg-surface p-5"><p className="text-xs text-muted">{item.label}</p><p className="mt-3 text-3xl font-semibold tabular-nums">{item.count}</p></div>)}
     </div>
     <section className={panel}>
       <div className="flex flex-wrap gap-1 border-b border-border p-3">
@@ -894,8 +920,9 @@ function Orders({
             onChange={(e) => setPayment(e.target.value)}
           >
             <option value="All">All payments</option>
-            <option>Paid</option>
-            <option>Unpaid</option>
+            <option value="Check">Check proof (screenshot uploaded)</option>
+            <option value="Unpaid">Unpaid · no proof yet</option>
+            <option value="Paid">Paid</option>
           </select>
         </label>
         <label><span className="sr-only">Recorded payment method</span><select className={`${input} w-auto text-sm`} value={method} onChange={e => setMethod(e.target.value)}><option value="All">All payment methods</option><option value="Cash">Paid · Cash</option><option value="QRIS">Paid · QRIS</option></select></label>
@@ -942,12 +969,35 @@ function OrderDetail({
   const [cancel, setCancel] = useState(false);
   const [reason, setReason] = useState("");
   const [paymentConfirm, setPaymentConfirm] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
+  const [rejectReason, setRejectReason] = useState("");
+  const [rejectBusy, setRejectBusy] = useState(false);
+  const [rejectError, setRejectError] = useState("");
+  const client = useQueryClient();
+  const proofUrl = order.paymentProof
+    ? `/api/admin/orders/${encodeURIComponent(order.id)}/payment-proof?v=${encodeURIComponent(order.paymentProof.uploadedAt)}`
+    : "";
+  async function reject() {
+    setRejectBusy(true);
+    setRejectError("");
+    try {
+      await api(`/admin/orders/${encodeURIComponent(order.id)}/payment-proof/reject`, "POST", { reason: rejectReason.trim() });
+      await client.invalidateQueries({ queryKey: ["workspace"] });
+      setRejecting(false);
+      setRejectReason("");
+    } catch (error) {
+      setRejectError(error instanceof Error ? error.message : "Could not send it back. Try again.");
+    } finally {
+      setRejectBusy(false);
+    }
+  }
   const [pickupConfirm, setPickupConfirm] = useState(false);
   const [method, setMethod] = useState<Order["method"]>(order.method);
   const total = costs(order.items,order.costs);
   const next = nextStatus(order.status);
+  const whatsapp = whatsappLink(order);
   return (
-    <Modal title={order.id} onClose={onClose}>
+    <Modal title={order.queue ? `${order.queue} · ${order.id}` : order.id} onClose={onClose}>
       <div className="flex items-start justify-between gap-3">
         <div>
           <h3 className="font-editorial text-2xl">{order.name}</h3>
@@ -958,6 +1008,16 @@ function OrderDetail({
           <p className="mt-1 text-xs text-muted">
             {order.phone || "No phone recorded"}
           </p>
+          {whatsapp && (
+            <a
+              href={whatsapp}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-2 inline-flex min-h-11 items-center gap-2 rounded-full border border-border px-4 text-sm font-semibold text-primary hover:bg-soft"
+            >
+              <MessageCircle size={16} aria-hidden="true" /> Chat on WhatsApp
+            </a>
+          )}
         </div>
         <Badge status={order.status} />
       </div>
@@ -1006,20 +1066,71 @@ function OrderDetail({
         <div className="flex items-center justify-between">
           <PaymentStatus order={order} />
         </div>
-        <p className="mt-2 text-xs leading-relaxed text-muted">
-          Manual staff record only. QRIS payments are not automatically verified.
+        {order.paymentProof && (
+          <div className="mt-4">
+            <p className="text-xs font-semibold">
+              Payment screenshot · uploaded {time(order.paymentProof.uploadedAt)}
+            </p>
+            <a href={proofUrl} target="_blank" rel="noreferrer" className="mt-2 block overflow-hidden rounded-xl border border-border bg-soft">
+              {/* Private image behind the admin API; next/image adds nothing here. */}
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={proofUrl} alt={`Payment screenshot for ${order.queue ?? order.id}`} className="max-h-96 w-full object-contain" />
+            </a>
+            <p className="mt-1 text-[11px] text-muted">Tap the image to open it full size.</p>
+          </div>
+        )}
+        {order.payment === "Unpaid" && order.paymentNote && !order.paymentProof && (
+          <p className="mt-3 rounded-lg bg-soft p-3 text-xs leading-relaxed">
+            Screenshot sent back: {order.paymentNote}. Waiting for the customer to upload again.
+          </p>
+        )}
+        <p className="mt-3 text-xs leading-relaxed text-muted">
+          {order.paymentProof && order.payment === "Unpaid"
+            ? `Find a QRIS payment of ${money(total.total)} around ${time(order.paymentProof.uploadedAt)} in the merchant app, then confirm.`
+            : "Check the merchant app (QRIS) or the cash before recording a payment."}
         </p>
-        {order.hasPaymentProof && <a href={`/api/admin/orders/${encodeURIComponent(order.id)}/proof`} target="_blank" rel="noreferrer" className="mt-2 inline-flex min-h-11 items-center text-sm font-semibold text-primary underline underline-offset-4">View payment proof (new tab)</a>}
         {order.payment === "Unpaid" && order.status !== "Cancelled" && (
-          <>
+          order.paymentProof ? (
+            rejecting ? (
+              <div className="mt-4 space-y-3">
+                <p className="text-xs font-semibold">Why can’t it be confirmed? The customer sees this.</p>
+                <div className="flex flex-wrap gap-2">
+                  {["Amount doesn’t match", "Payment not found in the merchant app", "Screenshot is unreadable"].map((text) => (
+                    <button key={text} type="button" className={`${secondary} min-h-9 px-3 text-xs`} onClick={() => setRejectReason(text)}>{text}</button>
+                  ))}
+                </div>
+                <label className="block text-xs">
+                  <span className="sr-only">Reason</span>
+                  <input className={input} value={rejectReason} maxLength={200} onChange={(e) => setRejectReason(e.target.value)} placeholder="Reason for the customer" />
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <button className={button} disabled={rejectBusy || rejectReason.trim().length < 2} onClick={() => void reject()}>
+                    {rejectBusy ? "Sending…" : "Send back to customer"}
+                  </button>
+                  <button className={secondary} onClick={() => { setRejecting(false); setRejectError(""); }}>Back</button>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-4 flex flex-wrap gap-2">
+                <button
+                  className={button}
+                  disabled={saving}
+                  onClick={() => onUpdate({ payment: "Paid", method: "QRIS" }, `${order.queue ?? order.id}: QRIS payment confirmed from screenshot.`)}
+                >
+                  <Check size={16} /> Confirm QRIS payment
+                </button>
+                <button className={secondary} onClick={() => setRejecting(true)}>Reject screenshot</button>
+              </div>
+            )
+          ) : (
+            <>
             {paymentConfirm ? (
               <div className="mt-4 space-y-3">
                 <label className="block text-xs">
                   Payment method
                   <select
                     className={`${input} mt-2`}
-                      value={method}
-                      disabled={order.hasPaymentProof}
+                    value={method}
                     onChange={(e) =>
                       setMethod(e.target.value as Order["method"])
                     }
@@ -1061,8 +1172,10 @@ function OrderDetail({
                 Record payment
               </button>
             )}
-          </>
+            </>
+          )
         )}
+        {rejectError && <p role="alert" className="mt-2 text-xs text-error">{rejectError}</p>}
       </div>
       {order.cancellationReason && (
         <p className="mt-4 text-sm text-error">
@@ -1088,7 +1201,7 @@ function OrderDetail({
         )}
       </div>
       {pickupConfirm && next === 'Completed' && order.payment === 'Paid' && <section className="mt-5 rounded-xl border border-sage bg-sage/15 p-4" aria-label="Confirm pickup">
-        <h3 className="text-sm font-semibold">Hand over {order.id} to {order.name}</h3>
+        <h3 className="text-sm font-semibold">Hand over {order.queue ?? order.id} to {order.name}</h3>
         <p className="mt-2 text-sm leading-6">Check the order number and all {order.items.reduce((sum, item) => sum + item.quantity, 0)} items before confirming. Payment recorded: {money(total.total)} · {order.method}.</p>
         <div className="mt-4 flex flex-wrap gap-2"><button disabled={saving} className={button} onClick={onAdvance}>{saving ? 'Saving…' : 'Confirm pickup'}</button><button disabled={saving} className={secondary} onClick={() => setPickupConfirm(false)}>Back</button></div>
       </section>}
@@ -1183,7 +1296,7 @@ function Preparation({
                         onClick={() => onSelect(o.id)}
                         className="min-h-11 font-semibold text-primary"
                       >
-                        {o.id}
+                        {o.queue ?? o.id}
                       </button>
                       <span className="text-xs text-muted">{time(o.date)}</span>
                     </div>
@@ -1252,12 +1365,25 @@ function EventForm() {
     register,
     handleSubmit,
     reset,
+    setValue,
+    control,
     formState: { errors, isDirty, isValid },
   } = useForm<Event>({
     mode: "onChange",
     resolver: zodResolver(eventSchema),
-    defaultValues: workspace.event,
+    defaultValues: {
+      ...workspace.event,
+      packagingFee: workspace.event.packagingFee ?? 0,
+      taxPercent: workspace.event.taxPercent ?? 0,
+    },
   });
+  const [packagingFee, taxPercent] = useWatch({ control, name: ["packagingFee", "taxPercent"] });
+  const chargeFees = (packagingFee ?? 0) > 0 || (taxPercent ?? 0) > 0;
+  function switchFees(on: boolean) {
+    const options = { shouldDirty: true, shouldValidate: true };
+    setValue("packagingFee", on ? 2000 : 0, options);
+    setValue("taxPercent", on ? 10 : 0, options);
+  }
   return (
     <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
       <form
@@ -1345,6 +1471,38 @@ function EventForm() {
           </label>
           <label className="block text-sm font-semibold">Merchant name<input {...register('merchantName')} maxLength={80} className={`${input} mt-2`} /></label>
           <label className="block text-sm font-semibold">Payment deadline message<input {...register('paymentDeadline')} maxLength={300} className={`${input} mt-2`} /></label>
+          <fieldset className="rounded-xl border border-border p-4 sm:col-span-2">
+            <legend className="px-1 text-sm font-semibold">Packaging &amp; tax</legend>
+            <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-checked={chargeFees}
+                checked={chargeFees}
+                onChange={(e) => switchFees(e.target.checked)}
+                className="size-5 accent-[#3f4a2c]"
+              />
+              Add packaging and tax to every order
+            </label>
+            {chargeFees && (
+              <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                <label className="block text-sm font-semibold">
+                  Packaging fee (Rp)
+                  <input type="number" min={0} step={500} inputMode="numeric" {...register("packagingFee", { valueAsNumber: true })} className={`${input} mt-2 font-normal`} />
+                </label>
+                <label className="block text-sm font-semibold">
+                  Tax (%)
+                  <input type="number" min={0} max={100} step={0.5} inputMode="decimal" {...register("taxPercent", { valueAsNumber: true })} className={`${input} mt-2 font-normal`} />
+                </label>
+              </div>
+            )}
+            <p className="mt-2 text-xs leading-relaxed text-muted">
+              {chargeFees
+                ? "Customers see these as separate lines in their bag and receipt."
+                : "Off: customers pay the menu price only."}{" "}
+              Applies to new orders; existing orders keep their totals.
+            </p>
+          </fieldset>
           <label className="block text-sm font-semibold sm:col-span-2">QRIS image path or data URL<textarea {...register('qrisImage')} maxLength={850000} className={`${input} mt-2 min-h-24`} /><span className="mt-2 block text-xs font-normal text-muted">Use /images/... shared by both frontends, or a PNG/JPEG/WebP data URL. Payment verification remains manual.</span></label>
         </div>
         <div className="mt-7 flex flex-wrap items-center gap-4">
@@ -1565,7 +1723,7 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
   const [mobileCart, setMobileCart] = useState(false);
   const submitting = useRef(false);
   const pendingRequest = useRef<{body:string;key:string}>({body:'',key:crypto.randomUUID()});
-  const total = costs(cart);
+  const total = costs(cart, undefined, workspace.event);
   const open = workspace.event.period === "Bazar_Open";
   const catalog = workspace.catalog.filter((p) => p.active);
   function add(line: Line) {

@@ -15,12 +15,17 @@ export const lineSchema = z.object({
 export type Line = z.infer<typeof lineSchema>;
 export const orderSchema = z.object({
   id: z.string(),
+  // Customer-facing order number (e.g. A013) shown at the booth; POS drafts may not have one yet.
+  queue: z.string().optional(),
   name: z.string(),
   phone: z.string(),
   source: z.enum(["Preorder", "App_Onsite", "Cashier"]),
   status: z.enum([...stages, "Cancelled"]),
   payment: z.enum(["Unpaid", "Paid"]),
-  hasPaymentProof: z.boolean().optional(),
+  // Customer uploaded a payment screenshot (still waiting for staff while payment is Unpaid).
+  paymentProof: z.object({ uploadedAt: z.string() }).optional(),
+  // Reason given to the customer when staff rejected their last screenshot.
+  paymentNote: z.string().optional(),
   method: z.enum(["QRIS", "Cash"]),
   date: z.string().datetime(),
   items: z.array(lineSchema).min(1),
@@ -34,6 +39,9 @@ export const eventSchema = z
   .object({
     name: z.string().trim().min(2).max(80),
     location: z.string().trim().min(2).max(160),
+    // Order fees. Unset or 0 means none: the menu price is the final price.
+    packagingFee: z.number().int().min(0).max(1000000).optional(),
+    taxPercent: z.number().min(0).max(100).optional(),
     date: z
       .string()
       .refine(
@@ -79,15 +87,19 @@ export const workspaceSchema = z.object({
 export type Workspace = z.infer<typeof workspaceSchema>;
 export const money = (value: number) =>
   `Rp${new Intl.NumberFormat("id-ID").format(value)}`;
-export function costs(items: Line[], snapshot?: Order['costs']) {
+export function costs(
+  items: Line[],
+  snapshot?: Order['costs'],
+  fees?: { packagingFee?: number; taxPercent?: number },
+) {
   if(snapshot) return snapshot;
   const subtotal = items.reduce(
     (sum, item) => sum + item.price * item.quantity,
     0,
   );
-  // ponytail: mirror current customer demo fees; replace with server quote before live sales.
-  const packaging = items.length ? 2000 : 0;
-  const tax = Math.round((subtotal + packaging) * 0.1);
+  // Mirrors the API's pricing (src/lib/pricing.ts) for drafts that have no server total yet.
+  const packaging = items.length ? fees?.packagingFee ?? 0 : 0;
+  const tax = Math.round(((subtotal + packaging) * (fees?.taxPercent ?? 0)) / 100);
   return { subtotal, packaging, tax, total: subtotal + packaging + tax };
 }
 export function nextStatus(status: Status): Status | undefined {

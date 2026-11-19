@@ -4,7 +4,7 @@ import { api } from './api';
 import { seedWorkspace, workspaceSchema, type Workspace, type Order } from './workspace';
 import { catalogProductSchema } from './catalog';
 
-type ServerOrder = { id:string;contact:string;source:Order['source'];status:Order['status'];payment:Order['payment'];method:Order['method'];date:string;note?:string;cancellationReason?:string;costs:NonNullable<Order['costs']>;items:{id:string;productId:string;name:string;summary:string;unitPrice:number;quantity:number;selection:unknown}[] };
+type ServerOrder = { id:string;queue?:string;paymentProof?:{uploadedAt:string};paymentNote?:string;contact:string;source:Order['source'];status:Order['status'];payment:Order['payment'];method:Order['method'];date:string;note?:string;cancellationReason?:string;costs:NonNullable<Order['costs']>;items:{id:string;productId:string;name:string;summary:string;unitPrice:number;quantity:number;selection:unknown}[] };
 async function all<T>(path:string):Promise<T[]> {
   const result:T[]=[];
   for(let offset=0;;offset+=100){const page=await api<T[]>(`${path}?limit=100&offset=${offset}`);result.push(...page);if(page.length<100)return result;}
