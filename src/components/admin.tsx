@@ -1,7 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
-import { useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import {
@@ -15,7 +14,6 @@ import {
   ClipboardList,
   Coffee,
   LayoutDashboard,
-  Leaf,
   Menu,
   Minus,
   Plus,
@@ -23,7 +21,6 @@ import {
   Settings2,
   ShoppingBag,
   ShoppingBasket,
-  SlidersHorizontal,
   Store,
   UtensilsCrossed,
   Wallet,
@@ -42,6 +39,11 @@ import { OptionChips } from "./option-chips";
 import { SidebarAccount } from "./auth-gate";
 import type { Product } from "@/types/shop";
 import { fetchOrder, useWorkspace } from "@/lib/store";
+import { paymentState } from '@/lib/orders';
+import { Orders, OrdersLoading } from './orders';
+import { Modal } from './modal';
+import orderStyles from './orders.module.css';
+import posStyles from './pos.module.css';
 import {
   costs,
   salesSettingsSchema,
@@ -101,10 +103,6 @@ function whatsappLink(order: Order) {
   if (!/^628\d{7,12}$/.test(intl)) return null;
   return `https://wa.me/${intl}`;
 }
-/** Paid, screenshot waiting for staff ("Check"), or nothing received yet ("Unpaid"). */
-function paymentState(order: Order): "Paid" | "Check" | "Unpaid" {
-  return order.payment === "Paid" ? "Paid" : order.paymentProof ? "Check" : "Unpaid";
-}
 function PaymentStatus({ order }: { order: Order }) {
   const state = paymentState(order);
   return <div className="text-xs leading-5">
@@ -123,69 +121,17 @@ function Empty({ title, children }: { title: string; children: ReactNode }) {
     </div>
   );
 }
-function Modal({
-  title,
-  children,
-  onClose,
-  busy = false,
-}: {
-  title: string;
-  children: ReactNode;
-  onClose: () => void;
-  busy?: boolean;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current;
-    const trigger = document.activeElement as HTMLElement | null;
-    dialog?.showModal();
-    const old = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = old;
-      trigger?.focus();
-    };
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      aria-labelledby="dialog-title"
-      onClose={onClose}
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) onClose();
-      }}
-      onClick={(e) => {
-        if (!busy && e.target === e.currentTarget) onClose();
-      }}
-      className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-xl overflow-y-auto rounded-3xl border border-border bg-surface p-0 text-foreground shadow-xl backdrop:bg-[#20291b]/40"
-    >
-      <div className="sticky top-0 z-10 flex items-center justify-between border-b border-border bg-surface px-6 py-4">
-        <h2 id="dialog-title" className="text-lg font-semibold">
-          {title}
-        </h2>
-        <button
-          aria-label="Close dialog"
-          onClick={onClose}
-          disabled={busy}
-          className="flex size-11 items-center justify-center rounded-full hover:bg-soft"
-        >
-          <X size={20} />
-        </button>
-      </div>
-      <div className="p-6">{children}</div>
-    </dialog>
-  );
-}
-
 export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 'https://delisoy.shop' }: { screen: string; orderId?: string; backHref?: string; customerOrigin?: string }) {
-  const { workspace, ready, storageError } = useWorkspace();
+  const { workspace, ready, storageError, retryWorkspace } = useWorkspace();
+  const ordersPage = screen === 'orders' && !orderId;
   const [mobileNav, setMobileNav] = useState(false);
   const [notice, setNotice] = useState("");
   const sidebar = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!mobileNav) return;
     const trigger = document.activeElement as HTMLElement | null;
+    const oldOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const links = () => Array.from(sidebar.current?.querySelectorAll<HTMLElement>('a[href], button:not(:disabled)') ?? []).filter(item => item.checkVisibility());
     const desktop = window.matchMedia('(min-width: 1024px)');
     function onResize() { if (desktop.matches) setMobileNav(false); }
@@ -209,6 +155,7 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
     return () => {
       document.removeEventListener('keydown', onKey);
       desktop.removeEventListener('change', onResize);
+      document.body.style.overflow = oldOverflow;
       trigger?.focus();
     };
   }, [mobileNav]);
@@ -254,8 +201,9 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
     setNotice("Orders exported.");
   }
   const title = navigation.find((n) => n.id === screen)?.label ?? "Overview";
+  const isPOS = screen === 'pos';
   return (
-    <div className="fixed inset-0 h-dvh overflow-hidden">
+    <div className={ordersPage ? 'min-h-dvh bg-[#f8f5ee]' : 'fixed inset-0 h-dvh overflow-hidden'}>
       <a
         href="#main"
         className="fixed left-4 top-4 z-50 -translate-y-24 rounded-full bg-primary px-5 py-3 text-surface focus:translate-y-0"
@@ -266,6 +214,7 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
         <button
           className="fixed inset-0 z-30 bg-black/30 lg:hidden"
           aria-label="Close navigation"
+          tabIndex={-1}
           onClick={() => setMobileNav(false)}
         />
       )}
@@ -284,30 +233,31 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
           <Image
             src="/images/branding/logo.png"
             alt="Delisoy · Overview"
-            width={185}
-            height={58}
+            width={866}
+            height={288}
+            sizes="185px"
             priority
             className="h-auto w-full"
           />
         </Link>
-        <p className="mb-6 ml-3 mt-1 text-[10px] font-semibold uppercase tracking-[.22em] text-muted">
-          The staff workspace
+        <p className="mb-5 ml-3 mt-1 text-xs font-semibold text-muted">
+          Staff workspace
         </p>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-5">
-        <p className="mb-3 px-3 text-[10px] font-semibold uppercase tracking-[.16em] text-muted">
-          Workspace
-        </p>
-        <nav aria-label="Main navigation" className="space-y-1.5">
-          {navigation.map((n) => (
+        <nav aria-label="Main navigation" className="space-y-4">
+          {[navigation.slice(0, 3), navigation.slice(3)].map((group, i) => (
+            <div key={group[0].id} className={i ? 'space-y-0.5 border-t border-border pt-3' : 'space-y-0.5'}>
+              <p className="mb-1 px-3 text-xs font-semibold text-muted">{i ? 'Manage booth' : 'Operations'}</p>
+              {group.map((n) => (
             <Link
               key={n.id}
               href={n.href}
               aria-current={n.id === screen ? "page" : undefined}
               onClick={() => setMobileNav(false)}
-              className={`flex min-h-12 items-center gap-3 rounded-xl px-3 text-sm transition-colors duration-fast focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${n.id === screen ? "bg-primary font-semibold text-surface" : "text-muted hover:bg-soft hover:text-primary"}`}
+              className={`flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm transition-colors duration-fast motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${n.id === screen ? "bg-primary font-semibold text-surface" : "text-muted hover:bg-soft hover:text-primary"}`}
             >
-              <n.icon size={19} strokeWidth={1.7} />
+              <n.icon size={18} strokeWidth={1.7} aria-hidden="true" />
               {n.label}
               {n.id === "orders" && ready && (
                 <span
@@ -317,30 +267,15 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
                 </span>
               )}
             </Link>
+              ))}
+            </div>
           ))}
         </nav>
-        <div className="pt-8">
-          <div className="rounded-2xl bg-sage/20 p-4">
-            <Leaf size={20} className="text-primary" />
-            <p className="mt-3 text-sm font-semibold">
-              A little care, every order.
-            </p>
-            <p className="mt-2 text-xs leading-relaxed text-muted">
-              Your calm corner behind a busy booth.
-            </p>
-            <Link
-              href="/event"
-              className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-lg text-xs font-semibold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              Manage your event <ArrowUpRight size={15} />
-            </Link>
-          </div>
-        </div>
         </div>
         <div className="shrink-0 pt-2"><SidebarAccount /></div>
       </aside>
-      <div inert={mobileNav || undefined} className="flex h-full min-w-0 flex-col lg:pl-[248px]">
-        <header className="flex min-h-[76px] shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-surface px-5 py-3 md:px-8 xl:px-10">
+      <div inert={mobileNav || undefined} className={`min-w-0 lg:pl-[248px] ${ordersPage ? '' : 'flex h-full flex-col'}`}>
+        <header className={`flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-surface px-5 md:px-8 xl:px-10 ${ordersPage ? 'min-h-14 py-1.5 lg:hidden' : 'min-h-[76px] py-3'}`}>
           <div className="flex min-w-0 items-center gap-3">
             <button
               onClick={() => setMobileNav(true)}
@@ -351,11 +286,11 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
             >
               <Menu size={20} />
             </button>
-            <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-sm">
+             {ordersPage ? <Image src="/images/branding/logo.png" alt="Delisoy" width={866} height={288} sizes="104px" className="h-auto w-[104px]" /> : <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-sm">
               <Link href="/" className="hidden rounded text-muted hover:text-primary focus-visible:outline-2 focus-visible:outline-ring sm:inline">Workspace</Link>
               <ChevronRight size={14} aria-hidden="true" className="hidden shrink-0 text-muted sm:block" />
               <span aria-current="page" className="truncate font-semibold">{title}</span>
-            </nav>
+             </nav>}
           </div>
           <div className="flex items-center gap-3">
             <span className={`inline-flex items-center gap-2 whitespace-nowrap rounded-full px-3 py-2 text-xs font-semibold ${["Preorder_Open", "Bazar_Open"].includes(workspace.event.period) ? "bg-sage/25 text-primary" : "bg-soft text-muted"}`}>
@@ -364,8 +299,8 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
             </span>
           </div>
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" id="workspace-content">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-gold/10 px-5 py-2.5 text-xs text-muted md:px-8 xl:px-10">
+         <div className={ordersPage ? undefined : 'min-h-0 flex-1 overflow-y-auto overscroll-contain'} id="workspace-content">
+         {!ordersPage && !isPOS && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-gold/10 px-5 py-2.5 text-xs text-muted md:px-8 xl:px-10">
           <span>
             <strong>Bazaar workspace</strong>
             <span className="mx-2 opacity-40">/</span>Check the merchant app before recording a QRIS payment
@@ -373,22 +308,38 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
           <span className="hidden text-[11px] sm:block">
             {ready?'Workspace loaded':'Workspace loading or unavailable'}
           </span>
-        </div>
-        {storageError && (
+         </div>}
+        {storageError && !ordersPage && (!isPOS || !ready) && (
           <div
             role="alert"
             className="bg-[#fbe8e5] px-6 py-3 text-sm text-error"
           >
             {storageError}
+            {(screen === 'products' || isPOS) && <button type="button" className="ml-3 min-h-11 cursor-pointer font-semibold underline" onClick={() => void retryWorkspace()}>Retry connection</button>}
           </div>
         )}
         <main
           id="main"
           tabIndex={-1}
-          className="mx-auto w-full max-w-[1600px] px-5 py-7 outline-none md:px-8 xl:px-10 xl:py-9"
-        >
-           {orderId ? <OrderDetailPage orderId={orderId} backHref={backHref} customerOrigin={customerOrigin} /> : <>
-           <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
+            className={`mx-auto w-full max-w-[1680px] outline-none ${ordersPage || isPOS ? 'px-3 py-4 sm:px-6 lg:px-8 lg:py-5 xl:px-10' : 'px-5 py-7 md:px-8 xl:px-10 xl:py-9'}`}
+         >
+           {ordersPage ? <>
+             <div className="mb-3.5 flex items-center justify-between gap-3">
+               <div className="min-w-0">
+                 <h1 className="font-editorial text-[32px] leading-tight text-primary lg:text-[38px]">Orders</h1>
+                 {ready && <p className="mt-1 wrap-anywhere text-xs text-muted">{workspace.event.name}<span className="hidden lg:inline"> · {periodLabels[workspace.event.period]}</span></p>}
+               </div>
+               <button type="button" className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface px-3 text-sm font-semibold text-primary hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50" disabled={!ready} onClick={exportOrders}>
+                 <ArrowDownToLine size={16} aria-hidden="true" /> Export CSV
+               </button>
+             </div>
+             {storageError && <div role="alert" className="mb-3 flex flex-wrap items-center gap-x-4 rounded-lg border border-error/30 bg-surface px-4 py-2 text-sm text-error">
+               <p>{ready ? 'Could not refresh orders. The list may be out of date.' : 'Could not load orders.'} {storageError}</p>
+               <button type="button" onClick={() => void retryWorkspace()} className="min-h-11 cursor-pointer font-semibold underline">Retry connection</button>
+             </div>}
+             {ready ? <Suspense fallback={<OrdersLoading />}><Orders orders={orders} /></Suspense> : !storageError && <OrdersLoading />}
+           </> : orderId ? <OrderDetailPage orderId={orderId} backHref={backHref} customerOrigin={customerOrigin} /> : <>
+            <div className={`${isPOS ? 'mb-4' : 'mb-7'} flex flex-wrap items-end justify-between gap-4`}>
             <div>
               <p className="mb-2 text-xs text-muted">
                 {screen === "overview"
@@ -398,22 +349,20 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
               <h1 className="font-editorial text-[32px] leading-tight md:text-[38px]">
                 {screen === "overview" ? "Good things are on the menu." : title}
               </h1>
-              <p className="mt-3 text-sm text-muted">
+               {!isPOS && <p className="mt-3 text-sm text-muted">
                 {
                   {
                     overview:
                       "A little overview of your booth, from first order to final pickup.",
-                    orders: "Every order, thoughtfully kept in one place.",
-                    pos: "Fresh picks. Personal touches. One easy checkout.",
                      event: "Set the pickup location, schedule, and preorder cutoff.",
                      sales: "Manage ordering, QRIS, and fees.",
-                    products: "Your familiar favorites, ready for the booth.",
+                    products: "Manage menu items, customization, and ordering availability.",
                   }[screen]
                 }
-              </p>
+               </p>}
             </div>
             <div className="flex flex-wrap gap-2">
-              {["overview", "orders"].includes(screen) && (
+              {screen === 'overview' && (
                 <button
                   onClick={exportOrders}
                   disabled={!ready}
@@ -425,7 +374,7 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
               )}
             </div>
           </div>
-          {!ready ? (
+            {!ready ? screen === 'products' || isPOS ? (!storageError && <p role="status" className="rounded-xl border border-border bg-surface p-4 text-sm text-muted">Loading product catalog…</p>) : (
             <div
               aria-busy="true"
               aria-label="Loading workspace"
@@ -447,31 +396,24 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
                   audit={workspace.audit}
                 />
               )}
-              {screen === "orders" && (
-                 <Suspense fallback={<p role="status">Loading order filters…</p>}><Orders orders={orders} /></Suspense>
-               )}
               {screen === "pos" && <POS onNotice={setNotice} />}
               {screen === "event" && <EventForm />}
               {screen === "sales" && <SalesForm />}
                {screen === "products" && <Products />}
              </>
            )}</>}
-          <footer className="mt-10 flex flex-wrap justify-between gap-2 border-t border-border pt-5 text-[11px] text-muted">
+          {!ordersPage && !isPOS && <footer className="mt-10 flex flex-wrap justify-between gap-2 border-t border-border pt-5 text-[11px] text-muted">
             <span>
               Delisoy staff workspace <span className="mx-2">·</span> Made for a
               smoother bazaar
             </span>
             <span>Small moments. Thoughtfully served.</span>
-          </footer>
+          </footer>}
         </main>
         </div>
       </div>
-      <div
-        aria-live="polite"
-        role="status"
-        className={`fixed bottom-5 left-5 right-5 z-50 mx-auto max-w-md rounded-2xl bg-primary px-5 py-4 text-sm text-surface shadow-lg ${notice ? "" : "hidden"}`}
-      >
-        {notice}
+      <div aria-live="polite" role="status">
+        {notice && <p className="fixed bottom-5 left-5 right-5 z-50 mx-auto max-w-md rounded-xl bg-primary px-5 py-4 text-sm text-surface shadow-lg">{notice}</p>}
       </div>
     </div>
   );
@@ -779,126 +721,12 @@ function OrderTable({
     </div>
   );
 }
-function Orders({
-  orders,
-}: {
-  orders: Order[];
-}) {
-  const params = useSearchParams();
-  const stagesAndFilters = ['Active', 'AwaitingVerification', ...stages, 'Cancelled', 'All'];
-  function read(key: string, allowed: readonly string[], fallback: string) {
-    const value = params.get(key);
-    return value && allowed.includes(value) ? value : fallback;
-  }
-  const search = params.get('q') ?? '';
-  const status = read('status', stagesAndFilters, 'Active');
-  const source = read('source', ['All', 'Preorder', 'App_Onsite', 'Cashier'], 'All');
-  const payment = read('payment', ['All', 'Check', 'Unpaid', 'Paid'], 'All');
-  const method = read('method', ['All', 'Cash', 'QRIS'], 'All');
-  const filters = { q: search, status, source, payment, method };
-  const defaults = { q: '', status: 'Active', source: 'All', payment: 'All', method: 'All' };
-  const query = (values: typeof filters) => new URLSearchParams(Object.entries(values).filter(([key, value]) => value !== defaults[key as keyof typeof defaults])).toString();
-  function setFilter(key: keyof typeof filters, value: string) {
-    const next = query({ ...filters, [key]: value });
-    window.history.replaceState(null, '', next ? `/orders?${next}` : '/orders');
-  }
-  const matchesStage = (o: Order, stage: string) => stage === 'All' || (stage === 'Active' ? !['Completed', 'Cancelled'].includes(o.status) : o.status === stage);
-  const priority = (o: Order) => o.status === 'AwaitingVerification' ? 0 : ['Confirmed','Preparing','Ready'].includes(o.status) ? 1 : 2;
-  const filtered = orders.filter(
-    (o) =>
-      matchesStage(o, status) &&
-      (source === "All" || o.source === source) &&
-      (payment === "All" || paymentState(o) === payment) &&
-      (method === "All" || (o.payment === "Paid" && o.method === method)) &&
-      `${o.queue ?? ""} ${o.id} ${o.name} ${o.phone}`
-        .toLowerCase()
-        .includes(search.toLowerCase()),
-  ).sort((a, b) => priority(a) - priority(b) || (priority(a) < 2 ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date)));
-  return (
-    <>
-    <section className={panel}>
-      <div className="flex flex-wrap gap-1 border-b border-border p-3">
-        {stagesAndFilters.map((s) => (
-          <button
-            key={s}
-            onClick={() => setFilter('status', s)}
-            aria-pressed={status === s}
-            className={`min-h-11 rounded-lg px-4 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-ring ${status === s ? "bg-primary text-surface" : "text-muted hover:bg-soft"}`}
-          >
-            {s === "All" ? "All orders" : s === 'Active' ? 'Active queue' : statusLabel(s as Status)}{" "}
-            <span className="ml-1 opacity-65">
-              {orders.filter((o) => matchesStage(o, s)).length}
-            </span>
-          </button>
-        ))}
-      </div>
-      <div className="flex flex-wrap items-center gap-3 p-5">
-        <label className="relative min-w-48 flex-1">
-          <span className="sr-only">Search orders</span>
-          <Search size={17} className="absolute left-3 top-3.5 text-muted" />
-          <input
-            className={`${input} pl-10`}
-            placeholder="Search order, name, or phone…"
-            type="search"
-            value={search}
-            onChange={(e) => setFilter('q', e.target.value)}
-          />
-        </label>
-        <label className="flex items-center gap-2 text-xs text-muted">
-          <SlidersHorizontal size={16} />
-          <span className="sr-only">Order source</span>
-          <select
-            className={`${input} w-auto text-sm`}
-            value={source}
-            onChange={(e) => setFilter('source', e.target.value)}
-          >
-            <option value="All">All sources</option>
-            <option value="Preorder">Preorder</option>
-            <option value="App_Onsite">App onsite</option>
-            <option value="Cashier">Walk-in</option>
-          </select>
-        </label>
-        <label>
-          <span className="sr-only">Payment status</span>
-          <select
-            className={`${input} w-auto text-sm`}
-            value={payment}
-            onChange={(e) => setFilter('payment', e.target.value)}
-          >
-            <option value="All">All payments</option>
-            <option value="Check">Check proof (screenshot uploaded)</option>
-            <option value="Unpaid">Unpaid · no proof yet</option>
-            <option value="Paid">Paid</option>
-          </select>
-        </label>
-        <label><span className="sr-only">Recorded payment method</span><select className={`${input} w-auto text-sm`} value={method} onChange={e => setFilter('method', e.target.value)}><option value="All">All payment methods</option><option value="Cash">Paid · Cash</option><option value="QRIS">Paid · QRIS</option></select></label>
-        {(search || method !== "All" ||
-          status !== "Active" ||
-          source !== "All" ||
-          payment !== "All") && (
-          <button
-            className={secondary}
-            onClick={() => window.history.replaceState(null, '', '/orders')}
-          >
-            Clear filters
-          </button>
-        )}
-      </div>
-      <OrderTable orders={filtered} filters={query(filters)} />
-      <div className="border-t border-border px-5 py-4 text-xs text-muted">
-        Showing {filtered.length} of {orders.length} orders · awaiting verification first
-      </div>
-    </section>
-    </>
-  );
-}
-
 function OrderDetailPage({ orderId, backHref, customerOrigin }: { orderId: string; backHref: string; customerOrigin: string }) {
   const path = `/admin/orders/${encodeURIComponent(orderId)}`;
   const query = useQuery({ queryKey: ['admin-order', orderId], queryFn: () => fetchOrder(path), retry: false, refetchOnWindowFocus: false });
   return <div className="mx-auto max-w-6xl">
     <Link href={backHref} className="mb-4 inline-flex min-h-11 items-center text-sm font-semibold text-primary underline focus-visible:outline-2 focus-visible:outline-ring">Back to orders</Link>
-    {query.data ? <OrderDetail key={orderId} order={query.data} path={path} customerOrigin={customerOrigin} /> : <>
+    {query.data ? <div className={orderStyles.detail}><OrderDetail key={orderId} order={query.data} path={path} customerOrigin={customerOrigin} /></div> : <>
       <h1 className="font-editorial text-3xl">Order detail</h1>
       {query.isPending ? <p role="status" className="mt-4">Loading order…</p> : <div className="mt-4 space-y-3"><p role="alert">{query.error instanceof ApiError && query.error.status === 404 ? 'Order not found.' : query.error?.message ?? 'Could not load the order.'}</p><button className={secondary} onClick={() => void query.refetch()}>Retry order details</button></div>}
     </>}
@@ -1393,74 +1221,58 @@ function SalesForm() {
 }
 
 function Products() {
-  const { workspace, save, setAvailability } = useWorkspace();
+  const { workspace, saveProduct, setAvailability } = useWorkspace();
   const [search, setSearch] = useState("");
-  const [editing, setEditing] = useState<CatalogProduct>();
-  const [confirmClose, setConfirmClose] = useState(false);
+  const [editing, setEditing] = useState<{ product: CatalogProduct; isNew: boolean }>();
   const [pending, setPending] = useState<string>();
   const [stockError, setStockError] = useState('');
+  const [feedback, setFeedback] = useState('');
+  const match = search.trim().toLowerCase();
+  const results = workspace.catalog.filter(p => `${p.name} ${p.category}`.toLowerCase().includes(match));
+  const row = 'grid items-center gap-x-4 gap-y-2 px-3 py-2.5 sm:px-4 md:grid-cols-[minmax(11rem,2.3fr)_minmax(5rem,1fr)_minmax(4rem,.7fr)_minmax(7rem,1fr)_3.1rem]';
+  const control = 'inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-border px-2.5 text-xs font-semibold text-primary transition-colors hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none';
   return (
     <>
-      <section className={panel}>
-        <div className="flex flex-wrap justify-between gap-4 border-b border-border p-5">
-          <div>
-            <h2 className="font-semibold">The Delisoy collection</h2>
-            <p className="mt-1 text-xs text-muted">
-              Availability applies to customer ordering and POS. Existing orders keep their
-              original items.
-            </p>
-          </div>
-          <button
-            className={button}
-            onClick={() => {
-              setConfirmClose(false);
-              setEditing(newProduct());
-            }}
-          >
-            Add product <Plus size={16} />
-          </button>
-          <label className="relative">
-            <span className="sr-only">Search products</span>
-            <Search className="absolute left-3 top-3.5 text-muted" size={16} />
+      <section aria-label="Product catalog" className="min-w-0 rounded-xl border border-border bg-surface">
+        <div className="flex flex-wrap items-end gap-3 rounded-t-xl border-b border-border bg-cream/45 p-3 sm:p-4">
+          <label className="min-w-0 flex-1 basis-36 text-xs font-semibold text-muted">
+            Search products
+            <span className="relative mt-1 block">
+            <Search className="pointer-events-none absolute left-3 top-3.5 text-muted" size={16} aria-hidden="true" />
             <input
-              className={`${input} pl-10`}
+              className="min-h-11 w-full rounded-lg border border-[#8b9080] bg-surface pl-9 pr-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              type="search" name="product-search" autoComplete="off"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Find a favorite…"
+              placeholder="Name or category…"
             />
+            </span>
           </label>
+          <button type="button" className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3 text-sm font-semibold text-surface transition-colors hover:bg-primary-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-reduce:transition-none" onClick={event => { event.currentTarget.focus(); setEditing({ product: newProduct(), isNew: true }); }}><Plus size={16} aria-hidden="true" /> Add product</button>
         </div>
+        <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 border-b border-border px-3 py-2 text-xs text-muted sm:px-4">
+          <p role="status">{results.length} of {workspace.catalog.length} products</p>
+          <p>Inactive hides a product. Sold out pauses ordering.</p>
+        </div>
+        <div aria-live="polite">{feedback && <p className="border-b border-border bg-sage/20 px-4 py-2 text-sm text-primary">{feedback}</p>}</div>
         {stockError && <p role="alert" className="px-5 py-3 text-sm text-error">{stockError}</p>}
-        <div className="divide-y divide-border">
-          {workspace.catalog
-            .filter((p) => p.name.toLowerCase().includes(search.toLowerCase()))
-            .map((p) => {
+        {results.length > 0 && <div aria-hidden="true" className={`${row} hidden border-b border-border bg-cream/60 text-xs font-semibold text-muted md:grid`}><span>Product</span><span className="text-right">Price</span><span>Visibility</span><span>Availability</span><span>Edit</span></div>}
+        <ul className="divide-y divide-border" aria-label="Products">
+          {results.map((p) => {
               const available = !workspace.unavailable.includes(p.id);
               return (
-                <div
+                <li
                   key={p.id}
-                  className="flex flex-wrap items-center gap-4 p-5"
+                  className={`${row} grid-cols-[minmax(0,1fr)_auto_auto] hover:bg-cream/40 focus-within:bg-cream/40`}
                 >
-                  <ProductImage product={p} />
-                  <div className="min-w-36 flex-1">
-                    <h3 className="text-sm font-semibold">{p.name}</h3>
-                    <p className="mt-1 text-xs text-muted">{p.category}</p>
+                  <div className="col-span-2 flex min-w-0 items-center gap-2.5 md:col-span-1">
+                    <ProductImage product={p} compact />
+                    <div className="min-w-0 wrap-anywhere"><h3 className="text-sm font-semibold text-primary">{p.name}</h3><p className="mt-0.5 text-xs text-muted">{p.category}</p></div>
                   </div>
-                  <p className="mr-3 text-sm font-semibold">{money(p.price)}</p>
+                  <p className="max-w-26 justify-self-end text-right text-xs font-semibold tabular-nums sm:max-w-none sm:text-sm">{p.id === 'custom-bowl' ? 'Priced by selection' : money(p.price)}</p>
+                  <span className={`justify-self-start rounded-md px-2 py-1 text-xs font-semibold ${p.active ? 'bg-sage/25 text-primary' : 'bg-soft text-muted'}`}>{p.active ? 'Active' : 'Inactive'}</span>
                   <button
-                    className={secondary}
-                    onClick={() => {
-                      setConfirmClose(false);
-                      setEditing(p);
-                    }}
-                    aria-label={`Edit ${p.name}`}
-                  >
-                    Edit product
-                  </button>
-                  {!p.active && (
-                    <span className="text-xs text-muted">Inactive</span>
-                  )}
-                  <button
+                    type="button"
                     role="switch"
                     aria-checked={available}
                     aria-label={`${p.name} available`}
@@ -1468,160 +1280,146 @@ function Products() {
                     onClick={async () => {
                       setPending(p.id);
                       setStockError('');
-                      try { await setAvailability(p.id, !available); }
+                      setFeedback('');
+                      try { await setAvailability(p.id, !available); setFeedback(`${p.name} marked ${available ? 'sold out' : 'available'}.`); }
                       catch (error) { setStockError(error instanceof Error ? error.message : 'Could not save availability.'); }
                       finally { setPending(undefined); }
                     }}
-                    className={`${secondary} min-w-36 ${available ? "text-primary" : "text-muted"}`}
+                    className={`${control} gap-1.5 justify-self-start whitespace-nowrap`}
                   >
-                    <span
-                      className={`size-2 rounded-full ${available ? "bg-primary" : "bg-muted"}`}
-                    />
+                    <span aria-hidden="true" className={`flex h-3.5 w-6 shrink-0 items-center rounded-full p-0.5 ${available ? 'justify-end bg-primary' : 'bg-[#74796b]'}`}><span className="size-2.5 rounded-full bg-surface" /></span>
                     {pending === p.id ? 'Saving…' : available ? "Available" : "Sold out"}
                   </button>
-                </div>
+                  <button type="button" className={control} aria-label={`Edit ${p.name}`} onClick={event => { event.currentTarget.focus(); setEditing({ product: p, isNew: false }); }}>Edit</button>
+                </li>
               );
             })}
-        </div>
-        {!workspace.catalog.some((p) =>
-          p.name.toLowerCase().includes(search.toLowerCase()),
-        ) && (
-          <Empty title="No matching products">
-            Try a different product name.
+        </ul>
+        {!results.length && (
+          <Empty title={match ? 'No matching products' : 'No products yet'}>
+            {match ? 'Try another name or category.' : 'Use Add product to start your catalog.'}
           </Empty>
         )}
       </section>
       {editing && (
-        <Modal title={workspace.catalog.some(({ id }) => id === editing.id) ? 'Edit product' : 'Add product'} onClose={() => setConfirmClose(true)}>
-          <ProductEditor
-            key={editing.id}
-            product={editing}
-            onClose={() => setEditing(undefined)}
-            onSave={async (product) => {
-              await save({
-                ...workspace,
-                catalog: workspace.catalog.some((p) => p.id === product.id)
-                  ? workspace.catalog.map((p) =>
-                      p.id === product.id ? product : p,
-                    )
-                  : [...workspace.catalog, product],
-              });
-              setEditing(undefined);
-            }}
-          />
-          {confirmClose && (
-            <div
-              role="alert"
-              className="mt-5 rounded-xl border border-border bg-soft p-4"
-            >
-              <p className="text-sm">
-                Close editor and discard unsaved changes?
-              </p>
-              <div className="mt-3 flex gap-3">
-                <button
-                  className={secondary}
-                  onClick={() => setConfirmClose(false)}
-                >
-                  Keep editing
-                </button>
-                <button
-                  className={secondary}
-                  onClick={() => setEditing(undefined)}
-                >
-                  Discard changes
-                </button>
-              </div>
-            </div>
-          )}
-        </Modal>
+        <ProductEditor key={editing.product.id} product={editing.product} isNew={editing.isNew}
+          available={!workspace.unavailable.includes(editing.product.id)} onClose={() => setEditing(undefined)}
+          onSave={async product => {
+            await saveProduct(product, editing.isNew);
+            setFeedback(`${product.name} ${editing.isNew ? 'added' : 'saved'}.`);
+            setEditing(undefined);
+          }} />
       )}
     </>
   );
 }
 function ProductImage({
   product,
+  compact = false,
 }: {
   product: Pick<Product, "image" | "name"> & { imageAlt?: string };
+  compact?: boolean;
 }) {
   return (
-    <div className="relative size-14 shrink-0 overflow-hidden rounded-xl bg-soft">
+    <div className={`relative grid shrink-0 place-items-center overflow-hidden bg-soft ${compact ? 'size-10 rounded-lg sm:size-12' : 'size-14 rounded-xl'}`}>
       {product.image ? (
         <Image
           src={product.image}
-          alt={product.imageAlt || product.name}
+          alt={compact ? '' : product.imageAlt || product.name}
           fill
-          sizes="56px"
+          sizes={compact ? '48px' : '56px'}
           className="object-cover"
           unoptimized={product.image.startsWith("data:") || product.image.startsWith('/api/catalog-images/')}
         />
       ) : (
-        <Coffee size={24} className="m-4 text-primary" />
+        <Coffee size={21} className="text-primary" aria-hidden="true" />
       )}
     </div>
   );
 }
 
 function POS({ onNotice }: { onNotice: (message: string) => void }) {
-  const { workspace, save } = useWorkspace();
+  const { workspace, createWalkIn, storageError, retryWorkspace } = useWorkspace();
   const [category, setCategory] = useState("All");
   const [search, setSearch] = useState("");
   const [cart, setCart] = useState<Line[]>([]);
   const [product, setProduct] = useState<CatalogProduct>();
+  const [editing, setEditing] = useState<Line>();
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [mobileCart, setMobileCart] = useState(false);
   const [verifiedOrder, setVerifiedOrder] = useState<string>();
+  const [failedQrisImage, setFailedQrisImage] = useState<string>();
+  const [placing, setPlacing] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const [checkingCustomer, setCheckingCustomer] = useState(false);
+  const [created, setCreated] = useState<Order>();
+  const cartForm = useRef<HTMLFormElement>(null);
+  const hasDraft = !!(cart.length || name || phone || note);
+  useEffect(() => {
+    if (!hasDraft) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [hasDraft]);
+  const [compact, setCompact] = useState(true);
+  useEffect(() => {
+    const media = window.matchMedia('(min-width: 740px) and (max-width: 1023px), (min-width: 1180px)');
+    const sync = () => setCompact(!media.matches);
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, []);
   const submitting = useRef(false);
-  const pendingRequest = useRef<{body:string;key:string}>({body:'',key:crypto.randomUUID()});
+  const pendingRequest = useRef<{body:string;key:string;total?:number}>({body:'',key:crypto.randomUUID()});
   const total = costs(cart, undefined, workspace.event);
-  const paymentFingerprint = JSON.stringify([total.total, cart, name, phone, workspace.event.qrisImage]);
+  const paymentFingerprint = JSON.stringify([total.total, cart, name, phone, note, workspace.event.qrisImage, workspace.event.merchantName, workspace.event.period]);
   const verified = verifiedOrder === paymentFingerprint;
+  if (verifiedOrder && !verified && !unconfirmed && !placing) setVerifiedOrder(undefined);
   const open = workspace.event.period === "Bazar_Open";
-  const catalog = workspace.catalog.filter((p) => p.active);
+  const catalog = workspace.catalog.filter((p) => p.active && p.id !== 'custom-bowl');
+  const categories = ['All', ...new Set(catalog.map(p => p.category))];
+  const activeCategory = categories.includes(category) ? category : 'All';
+  const results = catalog.filter(p => (activeCategory === 'All' || p.category === activeCategory) && `${p.name} ${p.shortName}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const count = cart.reduce((sum, line) => sum + line.quantity, 0);
+  const canAdd = !unconfirmed && cart.length < 50;
+  const unavailable = cart.some(line => workspace.unavailable.includes(line.productId) || !catalog.some(p => p.id === line.productId));
+  const qrisImage = workspace.event.qrisImage;
+  const payable = !!(open && cart.length && total.total > 0 && total.total <= 2147483647 && qrisImage && !storageError && !unavailable);
+  const nameError = name.trim().length < 2 ? 'Enter a customer name (at least 2 characters).' : '';
+  const phoneError = !/^\+?[\d\s()-]+$/.test(phone.trim()) || !/^(?:0|62)?8\d{7,12}$/.test(phone.replace(/\D/g, '')) ? 'Enter a valid Indonesian WhatsApp number.' : '';
+  function updateCart(update: (lines: Line[]) => Line[]) {
+    if (submitting.current || unconfirmed) return;
+    setCart(update);
+    setVerifiedOrder(undefined);
+    setCreated(undefined);
+    setError('');
+  }
   function add(line: Line) {
-    setCart([...cart, line]);
+    if ((!editing && !canAdd) || !catalog.some(p => p.id === line.productId) || workspace.unavailable.includes(line.productId)) return;
+    updateCart(lines => editing ? lines.map(current => current.id === editing.id ? line : current) : [...lines, line]);
     setProduct(undefined);
-    onNotice(`${line.name} added to bag.`);
+    setEditing(undefined);
+    onNotice(`${line.name} ${editing ? 'updated' : 'added to order'}.`);
   }
   async function place(e: React.FormEvent) {
     e.preventDefault();
     if (submitting.current) return;
     setError("");
-    if (!open) {
-      setError(
-        "Set the sales period to Bazaar open before creating a walk-in order.",
-      );
-      return;
-    }
-    if (!cart.length || name.trim().length < 2) {
-      setError(
-        "Add at least one item and enter a customer name (2–80 characters).",
-      );
-      return;
-    }
-    if (!/^\+?[\d\s()-]+$/.test(phone.trim()) || !/^(?:0|62)?8\d{7,12}$/.test(phone.replace(/\D/g, ''))) {
-      setError('Enter a valid Indonesian WhatsApp number.');
-      return;
-    }
-    if (!workspace.event.qrisImage || !verified) { setError('Verify the QRIS payment before creating this order.'); return; }
-    if (
-      cart.some(
-        (i) =>
-          workspace.unavailable.includes(i.productId) ||
-          !catalog.some((p) => p.id === i.productId),
-      )
-    ) {
-      setError(
-        "An item in this bag is sold out. Remove it before creating the order.",
-      );
+    if (!unconfirmed && (!payable || !verified)) return;
+    if (nameError || phoneError) {
+      setCheckingCustomer(true);
+      cartForm.current?.querySelector<HTMLInputElement>(nameError ? '#pos-name' : '#pos-phone')?.focus();
       return;
     }
     submitting.current = true;
+    setPlacing(true);
     try {
-      const body=JSON.stringify({cart,name:name.trim(),phone:phone.trim(),note:note.trim()});
-      if(pendingRequest.current.body!==body)pendingRequest.current={body,key:crypto.randomUUID()};
+      const requestTotal = unconfirmed ? pendingRequest.current.total! : total.total;
+      const body=JSON.stringify({cart,name:name.trim(),phone:phone.trim(),note:note.trim(),verifiedTotal:requestTotal});
+      if(pendingRequest.current.body!==body)pendingRequest.current={body,key:crypto.randomUUID(),total:requestTotal};
       const order: Order = {
         id: `DL-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
         requestKey: pendingRequest.current.key,
@@ -1633,38 +1431,91 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
         method: "QRIS",
         date: new Date().toISOString(),
         items: cart,
-        costs: { ...total, discount: 0, delivery: 0 },
+        costs: { ...total, total: requestTotal, discount: 0, delivery: 0 },
         note: note.trim(),
       };
-      await save({
-        ...workspace,
-        orders: [order, ...workspace.orders],
-        audit: [
-          {
-            id: crypto.randomUUID(),
-            text: `${order.id} created at point of sale.`,
-            date: order.date,
-          },
-          ...workspace.audit,
-        ].slice(0, 60),
-      });
+      setCreated(await createWalkIn(order));
+      setUnconfirmed(false);
       setCart([]);
       setVerifiedOrder(undefined);
       setName("");
       setPhone("");
       setNote("");
+      setCheckingCustomer(false);
       pendingRequest.current={body:'',key:crypto.randomUUID()};
-      onNotice('QRIS order created. Open Orders to start preparing.');
     } catch (error) {
-      setError(error instanceof Error ? error.message : "Could not save this order. Your bag has been kept.");
+      const uncertain = !(error instanceof ApiError) || error.status >= 500;
+      setUnconfirmed(uncertain);
+      if (!uncertain) setVerifiedOrder(undefined);
+      setError(uncertain ? 'Order not confirmed. Retry this same submission before starting another.' : error.message);
     } finally {
       submitting.current = false;
+      setPlacing(false);
     }
   }
+  const orderForm = (
+        <form ref={cartForm} id="pos-order-form" noValidate
+          onSubmit={place}
+          className={posStyles.orderForm}
+        >
+          <fieldset disabled={placing || unconfirmed} className="min-w-0 space-y-4">
+          <div className={posStyles.customer}>
+            <label>Customer name<input id="pos-name" name="name" required maxLength={80} value={name} onBlur={() => { if (name) setCheckingCustomer(true); }} onChange={e => { setName(e.target.value); setVerifiedOrder(undefined); }} autoComplete="off" aria-invalid={checkingCustomer && !!nameError} aria-describedby={checkingCustomer && nameError ? 'pos-name-error' : undefined} placeholder="Full name" />{checkingCustomer && nameError && <span id="pos-name-error" role="alert">{nameError}</span>}</label>
+            <label>WhatsApp number<input id="pos-phone" name="phone" required type="tel" maxLength={32} value={phone} onBlur={() => { if (phone) setCheckingCustomer(true); }} onChange={e => { setPhone(e.target.value); setVerifiedOrder(undefined); }} autoComplete="off" aria-invalid={checkingCustomer && !!phoneError} aria-describedby={checkingCustomer && phoneError ? 'pos-phone-error' : undefined} placeholder="08… or +62…" />{checkingCustomer && phoneError && <span id="pos-phone-error" role="alert">{phoneError}</span>}</label>
+            <details className="col-span-full"><summary className={posStyles.note}>Order note{note && ' · added'}</summary><label className="block"><span className="sr-only">Order note</span><textarea name="note" maxLength={200} rows={2} value={note} onChange={e => { setNote(e.target.value); setVerifiedOrder(undefined); }} /></label></details>
+          </div>
+          <section aria-label="Order items" className={posStyles.items}>
+            {!cart.length ? <p className={posStyles.emptyBag}><ShoppingBag size={20} aria-hidden="true" /> No items yet. Select a product to start.</p> : <ul>
+              {cart.map(line => {
+                const current = catalog.find(p => p.id === line.productId);
+                const soldOut = !current || workspace.unavailable.includes(line.productId);
+                return <li key={line.id} className={posStyles.cartLine}>
+                  <div className="flex items-baseline justify-between gap-2"><strong className="wrap-anywhere">{line.name}</strong><strong className="shrink-0 tabular-nums">{money(line.price * line.quantity)}</strong></div>
+                  <p className="mt-0.5 wrap-anywhere text-xs leading-relaxed text-muted">{line.summary}</p>
+                  {soldOut && <p className="mt-1 text-xs font-semibold text-error">No longer available. Remove this item.</p>}
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2"><div className="flex items-center gap-2"><Stepper label={line.name} quantity={line.quantity} min={1} max={99} onChange={quantity => updateCart(lines => lines.map(item => item.id === line.id ? { ...item, quantity } : item))} /><span className="text-xs text-muted tabular-nums">{money(line.price)} each</span></div>
+                    <div className="flex items-center gap-1">
+                      {current && !soldOut && <button type="button" className={posStyles.textAction} aria-label={`Edit ${line.name}`} onClick={e => { e.currentTarget.focus(); setEditing(line); setProduct(current); }}>Edit</button>}
+                      <button type="button" className={posStyles.textAction} aria-label={`Remove ${line.name}`} onClick={() => { updateCart(lines => lines.filter(item => item.id !== line.id)); onNotice(`${line.name} removed.`); cartForm.current?.querySelector<HTMLInputElement>('#pos-name')?.focus({ preventScroll: true }); }}>Remove</button>
+                    </div>
+                  </div>
+                </li>;
+              })}
+            </ul>}
+          </section>
+          <dl className={posStyles.breakdown}>
+            <div><dt>Subtotal</dt><dd>{money(total.subtotal)}</dd></div>
+            <div><dt>Packaging</dt><dd>{money(total.packaging)}</dd></div>
+            <div><dt>Tax{workspace.event.taxPercent ? ` (${workspace.event.taxPercent}%)` : ''}</dt><dd>{money(total.tax)}</dd></div>
+            <div><dt>Total payable</dt><dd>{cart.length ? money(total.total) : '—'}</dd></div>
+          </dl>
+          <section aria-label="QRIS payment" className={posStyles.payment}>
+            <div className="flex flex-wrap items-center justify-between gap-x-2"><h3 className="text-sm font-semibold">QRIS payment</h3>{qrisImage && <a className={posStyles.textAction} href={qrisImage} download="delisoy-qris">Download QRIS code</a>}</div>
+            {payable && !placing && !unconfirmed && qrisImage && (
+              <div className="mb-3 text-center">
+                {failedQrisImage === qrisImage ? (
+                  <p role="status" className="py-2 text-xs text-error">The QRIS image could not load. Check the image in Sales settings or use the booth’s QRIS code.</p>
+                ) : (
+                  <>
+                    <p className="mb-2 text-sm font-semibold text-primary">Scan to pay {money(total.total)}</p>
+                    <Image src={qrisImage} alt="QRIS payment code" width={224} height={224} unoptimized
+                      className="mx-auto h-auto w-56 max-w-full bg-white p-3"
+                      onError={() => setFailedQrisImage(qrisImage)} />
+                  </>
+                )}
+              </div>
+            )}
+            {payable ? <><p className="text-xs leading-relaxed text-muted">Check the transaction in the merchant app. This records your manual check; it does not verify the transfer.</p><label className={posStyles.paymentCheck}><input type="checkbox" checked={verified} onChange={e => { setVerifiedOrder(e.target.checked ? paymentFingerprint : undefined); setError(''); }} /> I matched {money(total.total)} in the merchant app.</label></> : <p className="text-xs leading-relaxed text-muted">{!workspace.event.qrisImage ? 'Set a QRIS code in Sales settings before taking orders.' : !open ? 'Walk-in orders are paused.' : unavailable ? 'Remove unavailable items before taking payment.' : storageError ? 'Refresh the workspace before taking payment.' : !cart.length ? 'Add an item to see the amount to collect.' : 'This total cannot be collected. Review the items.'}</p>}
+          </section>
+          </fieldset>
+          {!compact && error && <p role="alert" className={posStyles.error}>{error} Your order is still here.</p>}
+          {!compact && <button type="submit" disabled={placing || (!unconfirmed && (!payable || !verified))} className={posStyles.submit}>{placing ? 'Creating order…' : unconfirmed ? 'Retry order submission' : 'Create order'}</button>}
+        </form>
+  );
   return (
     <>
       {!open && (
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#e9dfc5] bg-[#f6efdd] p-4 text-sm text-[#70551c]">
+        <div className={posStyles.paused}>
           <span>
             Walk-in orders are paused. Open the bazaar to begin selling.
           </span>
@@ -1676,266 +1527,83 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
           </Link>
         </div>
       )}
-      <div className="mb-4 flex gap-2 xl:hidden">
-        <button
-          className={!mobileCart ? button : secondary}
-          onClick={() => setMobileCart(false)}
-        >
-          Menu
-        </button>
-        <button
-          className={mobileCart ? button : secondary}
-          onClick={() => setMobileCart(true)}
-        >
-          Bag ({cart.reduce((sum, i) => sum + i.quantity, 0)})
-        </button>
-      </div>
-      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <section className={`${mobileCart ? "hidden xl:block" : ""}`}>
-          <label className="relative block">
+      {storageError && <div role="alert" className={posStyles.error}>The catalog or sales settings could not refresh. <button type="button" className={posStyles.textAction} onClick={() => void retryWorkspace()}>Retry connection</button></div>}
+      {created && <div role="status" className={posStyles.success}><strong>Order {created.queue ?? created.id} created</strong><Link href={`/orders/${encodeURIComponent(created.id)}`} className={posStyles.textAction}>View order</Link></div>}
+      <div className={posStyles.workspace} data-compact={compact}>
+        <section aria-labelledby="pos-menu" className="min-w-0">
+          <div className={posStyles.menuHead}><h2 id="pos-menu">Menu</h2><span role="status">{results.length} {results.length === 1 ? 'product' : 'products'}</span></div>
+          <label className={posStyles.search}>
             <span className="sr-only">Search menu</span>
-            <Search className="absolute left-4 top-3.5 text-muted" size={18} />
+            <Search className="pointer-events-none absolute left-3 top-3.5 text-muted" size={17} aria-hidden="true" />
             <input
-              className={`${input} pl-11`}
+              className="w-full pl-9" type="search" name="menu-search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="What are we serving today?"
+              placeholder="Search products…"
             />
           </label>
-          <div className="my-5 flex flex-wrap gap-2">
-            {["All", ...new Set(catalog.map(({ category }) => category))].map(
+          <div className={posStyles.categories} aria-label="Menu categories" role="group">
+            {categories.map(
               (c) => (
                 <button
                   key={c}
                   onClick={() => setCategory(c)}
-                  aria-pressed={c === category}
-                  className={c === category ? button : secondary}
+                  aria-pressed={c === activeCategory}
+                  type="button"
                 >
                   {c}
                 </button>
               ),
             )}
           </div>
-          <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-2 2xl:grid-cols-3">
-            {catalog
-              .filter(
-                (p) =>
-                  (category === "All" || p.category === category) &&
-                  p.name.toLowerCase().includes(search.toLowerCase()),
-              )
-              .map((p) => (
+          <div className={posStyles.grid}>
+            {results.map((p, index) => (
                 <button
                   key={p.id}
-                  disabled={workspace.unavailable.includes(p.id)}
-                  onClick={() => setProduct(p)}
-                  className={`${panel} overflow-hidden text-left hover:border-primary disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-primary`}
+                  type="button" disabled={placing || !canAdd || workspace.unavailable.includes(p.id)}
+                  onClick={e => { e.currentTarget.focus(); setEditing(undefined); setProduct(p); }}
+                  className={posStyles.product}
                 >
-                  <div className="relative h-36 bg-soft md:h-44">
+                  <div className={posStyles.productImage}>
                     {p.image ? (
                       <Image
                         src={p.image}
-                        alt={p.imageAlt || p.name}
+                        alt=""
                         unoptimized={p.image.startsWith("data:") || p.image.startsWith('/api/catalog-images/')}
                         fill
-                        sizes="(max-width: 768px) 45vw, 240px"
+                        loading={index < 2 ? 'eager' : 'lazy'}
+                        sizes="160px"
                         className="object-cover"
                       />
                     ) : (
                       <Coffee
-                        size={44}
+                        size={24} aria-hidden="true"
                         strokeWidth={1}
                         className="absolute inset-0 m-auto text-[#a1aa8b]"
                       />
                     )}
-                    {workspace.unavailable.includes(p.id) && (
-                      <span className="absolute left-3 top-3 rounded-full bg-surface px-3 py-1 text-xs">
-                        Sold out
-                      </span>
-                    )}
                   </div>
-                  <div className="p-4">
-                    <p className="text-[10px] text-muted">{p.category}</p>
-                    <h3 className="mt-1 min-h-10 text-sm font-semibold">
-                      {p.shortName}
-                    </h3>
-                    <div className="mt-3 flex items-center justify-between">
-                      <span className="text-xs font-semibold">
-                        {money(p.price)}
-                      </span>
-                      <span className="flex size-8 items-center justify-center rounded-full bg-primary text-surface">
-                        <Plus size={16} />
-                      </span>
-                    </div>
-                  </div>
+                  <span className="min-w-0 self-center"><strong className="block wrap-anywhere">{p.shortName}</strong><span className="mt-1 block text-xs tabular-nums">{money(p.price)}</span>{workspace.unavailable.includes(p.id) && <span className={posStyles.soldOut}>Sold out</span>}</span>
+                  {!workspace.unavailable.includes(p.id) && <span className={posStyles.productAdd}><Plus size={16} aria-hidden="true" /></span>}
                 </button>
               ))}
           </div>
-          {!catalog.some(
-            (p) =>
-              (category === "All" || p.category === category) &&
-              p.name.toLowerCase().includes(search.toLowerCase()),
-          ) && (
-            <Empty title="No matches on the menu">
-              Try another category or search term.
-            </Empty>
-          )}
+          {!results.length && <Empty title={catalog.length ? 'No matching products' : 'No active products'}>{catalog.length ? 'Try another category or search term.' : 'Activate products in the catalog to start selling.'}</Empty>}
+          {!canAdd && <p role="status" className="mt-3 text-sm text-muted">{unconfirmed ? 'Resolve the pending order before adding products.' : 'This order has reached the 50-line limit.'}</p>}
         </section>
-        <form
-          onSubmit={place}
-          className={`${panel} ${!mobileCart ? "hidden xl:block" : ""} p-5 xl:sticky xl:top-6`}
-        >
-          <div className="flex items-center justify-between border-b border-border pb-4">
-            <h2 className="font-semibold">Current bag</h2>
-            <ShoppingBag size={20} className="text-muted" />
-          </div>
-          {!cart.length ? (
-            <Empty title="A fresh bag">
-              Choose a favorite from the menu to get started.
-            </Empty>
-          ) : (
-            <div className="max-h-80 divide-y divide-border overflow-y-auto">
-              {cart.map((i) => (
-                <div key={i.id} className="py-4">
-                  <div className="flex justify-between gap-3">
-                    <h3 className="text-xs font-semibold">{i.name}</h3>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCart(cart.filter((line) => line.id !== i.id))
-                      }
-                      className="-mr-2 -mt-3 flex size-11 shrink-0 items-center justify-center rounded-full hover:bg-soft"
-                      aria-label={`Remove ${i.name}`}
-                    >
-                      <X size={15} />
-                    </button>
-                  </div>
-                  <p className="text-[11px] leading-relaxed text-muted">
-                    {i.summary}
-                  </p>
-                  <div className="mt-3 flex items-center justify-between">
-                    <div className="flex items-center rounded-full border border-border">
-                      <button
-                        type="button"
-                        aria-label={`Decrease ${i.name}`}
-                        className="flex size-11 items-center justify-center"
-                        onClick={() =>
-                          setCart(
-                            cart.flatMap((line) =>
-                              line.id === i.id
-                                ? line.quantity > 1
-                                  ? [{ ...line, quantity: line.quantity - 1 }]
-                                  : []
-                                : [line],
-                            ),
-                          )
-                        }
-                      >
-                        <Minus size={14} />
-                      </button>
-                      <span className="w-5 text-center text-xs">
-                        {i.quantity}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={i.quantity >= 99}
-                        aria-label={`Increase ${i.name}`}
-                        className="flex size-11 items-center justify-center disabled:opacity-30"
-                        onClick={() =>
-                          setCart(
-                            cart.map((line) =>
-                              line.id === i.id
-                                ? { ...line, quantity: line.quantity + 1 }
-                                : line,
-                            ),
-                          )
-                        }
-                      >
-                        <Plus size={14} />
-                      </button>
-                    </div>
-                    <span className="text-xs font-semibold">
-                      {money(i.price * i.quantity)}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="space-y-3 border-t border-border pt-4">
-            <label className="block text-xs font-semibold">
-              Customer name
-              <input
-                required
-                minLength={2}
-                maxLength={80}
-                className={`${input} mt-2`}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Who is this order for?"
-                autoComplete="name"
-              />
-            </label>
-            <label className="block text-xs font-semibold">
-               WhatsApp number
-              <input
-                type="tel"
-                 maxLength={32}
-                 required
-                className={`${input} mt-2`}
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                autoComplete="tel"
-              />
-            </label>
-            <label className="block text-xs font-semibold">
-              Order note{" "}
-              <span className="font-normal text-muted">(optional)</span>
-              <textarea
-                maxLength={200}
-                className={`${input} mt-2 py-3`}
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                rows={2}
-              />
-            </label>
-          </div>
-          <div className="mt-5 space-y-2 border-t border-border pt-4 text-xs text-muted">
-            {[
-              ["Subtotal", total.subtotal],
-              ["Packaging", total.packaging],
-              ["Tax (10%)", total.tax],
-            ].map(([label, amount]) => (
-              <p className="flex justify-between" key={label}>
-                <span>{label}</span>
-                <span>{money(Number(amount))}</span>
-              </p>
-            ))}
-            <p className="flex justify-between pt-2 text-base font-semibold text-foreground">
-              <span>Total</span>
-              <span>{money(total.total)}</span>
-            </p>
-          </div>
-          {workspace.event.qrisImage ? <div className="mt-4 space-y-2">
-            <a className="inline-flex min-h-11 items-center text-sm font-semibold underline" href={workspace.event.qrisImage} download="delisoy-qris">Download QRIS code</a>
-            <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm"><input type="checkbox" checked={verified} onChange={(e) => setVerifiedOrder(e.target.checked ? paymentFingerprint : undefined)} /> I matched {money(total.total)} in the merchant app.</label>
-          </div> : <p className="mt-3 text-sm text-error">Set a QRIS code in Sales settings before taking orders.</p>}
-          {error && (
-            <p role="alert" className="mt-4 text-xs text-error">
-              {error}
-            </p>
-          )}
-          <button
-            disabled={!cart.length || !open || !workspace.event.qrisImage || !verified}
-            className={`${button} mt-5 w-full`}
-          >
-            Create order <ArrowRight size={16} />
-          </button>
-        </form>
+        {!compact && <aside className={posStyles.receipt} aria-label="Current order"><div className={posStyles.orderHead}><h2>Current order</h2><span>{count} {count === 1 ? 'item' : 'items'}</span></div>{orderForm}</aside>}
       </div>
+      {compact && <div className={posStyles.dock}><button type="button" className={posStyles.submit} aria-haspopup="dialog" onClick={e => { e.currentTarget.focus(); setMobileCart(true); }}><span>Current order <span className={posStyles.dockCount}>{count}</span></span><span>{cart.length ? money(total.total) : 'View bag'}</span></button></div>}
+      {compact && mobileCart && <Modal title="Current order" onClose={() => setMobileCart(false)} wide busy={placing} cancelLabel="Back to menu"
+        footerStatus={error ? <span role="alert" className="text-error">{error} Your order is still here.</span> : created ? <span role="status">Order {created.queue ?? created.id} created. <Link className="underline" href={`/orders/${encodeURIComponent(created.id)}`}>View order</Link></span> : cart.length ? `Total payable: ${money(total.total)}` : 'No items yet'}
+        footer={<button form="pos-order-form" type="submit" disabled={placing || (!unconfirmed && (!payable || !verified))} className={posStyles.submit}>{placing ? 'Creating order…' : unconfirmed ? 'Retry order submission' : 'Create order'}</button>}>{orderForm}</Modal>}
       {product && (
         <Customize
-          product={product}
-          onClose={() => setProduct(undefined)}
+          key={editing?.id ?? product.id}
+          product={catalog.find(p => p.id === product.id) ?? product}
+          editing={editing}
+          unavailable={!catalog.some(p => p.id === product.id) || workspace.unavailable.includes(product.id)}
+          onClose={() => { setProduct(undefined); setEditing(undefined); }}
           onAdd={add}
         />
       )}
@@ -1943,83 +1611,110 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
   );
 }
 
+function Stepper({ label, quantity, min, max, onChange }: { label: string; quantity: number; min: number; max: number; onChange: (n: number) => void }) {
+  return <div className={posStyles.stepper} role="group" aria-label={`${label} quantity`}>
+    <button type="button" aria-label={`Decrease ${label}`} disabled={quantity <= min} onClick={() => onChange(quantity - 1)}><Minus size={15} aria-hidden="true" /></button>
+    <output aria-label={`${label} quantity`}>{quantity}</output>
+    <button type="button" aria-label={`Increase ${label}`} disabled={quantity >= max} onClick={() => onChange(quantity + 1)}><Plus size={15} aria-hidden="true" /></button>
+  </div>;
+}
+
+type PosSelection = { baseId?: string; brothId?: string; fillings?: { id: string; quantity: number }[]; temperature?: 'Cold' | 'Warm'; sweetness?: number; ice?: string; toppings?: string[]; note?: string };
+
 function Customize({
   product,
+  editing,
+  unavailable,
   onClose,
   onAdd,
 }: {
   product: CatalogProduct;
+  editing?: Line;
+  unavailable: boolean;
   onClose: () => void;
   onAdd: (line: Line) => void;
 }) {
+  const initial = editing?.selection as PosSelection | undefined;
+  const formId = useId();
   const customizable = !!product.customization.temperature;
   const [base, setBase] = useState(
-    product.customization.defaultBase ??
+    initial?.baseId ?? product.customization.defaultBase ??
       product.customization.bases[0]?.id ??
       "",
   );
-  const [broth, setBroth] = useState(product.customization.defaultBrothId ?? '');
-  const [fillings, setFillings] = useState<Record<string, number>>({});
+  const [broth, setBroth] = useState(initial?.brothId ?? product.customization.defaultBrothId ?? '');
+  const [fillings, setFillings] = useState<Record<string, number>>(() => Object.fromEntries(initial?.fillings?.map(choice => [choice.id, choice.quantity]) ?? []));
   const [temperature, setTemperature] = useState(
-    product.customization.temperature ?? "Cold",
+    initial?.temperature ?? product.customization.temperature ?? "Cold",
   );
   const [sweetness, setSweetness] = useState(
-    String(product.defaultSugar ?? ""),
+    String(initial?.sweetness ?? product.defaultSugar ?? ""),
   );
-  const [ice, setIce] = useState(product.defaultIce ?? "");
-  const [selected, setSelected] = useState<string[]>([]);
-  const [note, setNote] = useState("");
+  const [ice, setIce] = useState((initial?.ice as CatalogProduct['iceLevels'][number] | undefined) ?? product.iceLevels.find(level => level === product.defaultIce) ?? "");
+  const [selected, setSelected] = useState<string[]>(initial?.toppings ?? []);
+  const [note, setNote] = useState(initial?.note ?? '');
   const choices = product.customization.toppings;
   const broths = product.customization.broths ?? [];
   const group = product.customization.includedFillings;
-  const filled = Object.values(fillings).reduce((sum, n) => sum + n, 0);
+  const selectedFillings = (group?.choices ?? []).flatMap(({ id }) => fillings[id] > 0 ? [{ id, quantity: fillings[id] }] : []);
+  const filled = selectedFillings.reduce((sum, item) => sum + item.quantity, 0);
+  const selectedChoices = choices.filter(t => selected.includes(t.id));
+  const allowedTemperatures = product.temperatures ?? ['Cold', 'Warm'];
   const baseChoice = product.customization.bases.find((b) => b.id === base);
   const brothChoice = broths.find((b) => b.id === broth);
-  const valid = (!broths.length || !!brothChoice) && (!group || filled === group.requiredTotal);
+  const validation = unavailable ? 'This product is no longer available.'
+    : product.customization.bases.length && !baseChoice ? 'Choose a base.'
+    : broths.length && !brothChoice ? 'Choose a broth.'
+    : group && filled !== group.requiredTotal ? `Choose exactly ${group.requiredTotal} fillings.`
+    : selectedChoices.length > product.maxToppings ? 'Remove add-ons to meet the selection limit.'
+    : customizable && !allowedTemperatures.includes(temperature) ? 'Choose a temperature.'
+    : customizable && product.sugarLevels.length && !product.sugarLevels.includes(Number(sweetness)) ? 'Choose a sugar level.'
+    : customizable && temperature === 'Cold' && product.iceLevels.length && !product.iceLevels.some(level => level === ice) ? 'Choose an ice level.' : '';
   const price =
     product.price + (baseChoice?.price ?? 0) +
-    choices
-      .filter((t) => selected.includes(t.id))
+    selectedChoices
       .reduce((s, t) => s + t.price, 0);
   return (
-    <Modal title="Make it their own" onClose={onClose}>
-      <div className="flex items-center gap-4">
+    <Modal title={editing ? `Edit ${product.name}` : `Customize ${product.name}`} onClose={onClose} wide="fit"
+      toolbar={<div className={posStyles.customHead}>
         <ProductImage product={product} />
         <div>
-          <h3 className="font-editorial text-2xl">{product.name}</h3>
-          <p className="mt-1 text-sm text-muted">{money(price)}</p>
+          <p className="text-xs text-muted">{product.category}</p>
+          <p className="mt-0.5 text-sm font-semibold tabular-nums">Base price {money(product.price)}</p>
         </div>
-      </div>
-      <form
-        className="mt-6 space-y-5"
+      </div>}
+      footerStatus={<><span className="block text-xs">{validation || (editing ? `${editing.quantity} configured ${editing.quantity === 1 ? 'item' : 'items'}` : 'Configured price')}</span><strong className="text-xl text-primary tabular-nums">{money(price * (editing?.quantity ?? 1))}</strong></>}
+      footer={<button type="submit" form={formId} disabled={!!validation} className={posStyles.submit}>{editing ? 'Save item' : 'Add to bag'}</button>}>
+      <form id={formId}
+        className={posStyles.customForm}
         onSubmit={(e) => {
           e.preventDefault();
-          if (!valid) return;
-          const selectedFillings = Object.entries(fillings).filter(([, quantity]) => quantity > 0).map(([id, quantity]) => ({ id, quantity }));
+          if (validation) return;
           const summary =
             [
               baseChoice?.name,
               brothChoice?.name,
               group && `Included: ${selectedFillings.map(({ id, quantity }) => `${quantity} × ${group.choices.find((choice) => choice.id === id)?.name}`).join(', ')}`,
               customizable ? temperature : "",
-              product.sugarLevels.length ? `${sweetness}% sweetness` : "",
-              temperature === "Cold" && product.iceLevels.length ? ice : "",
-              selected.length ? `Add-ons: ${choices.filter((t) => selected.includes(t.id)).map((t) => t.portion ? `${t.name} (${t.portion})` : t.name).join(', ')}` : '',
+              customizable && product.sugarLevels.length ? `${sweetness}% sweetness` : "",
+              customizable && temperature === "Cold" && product.iceLevels.length ? ice : "",
+              selectedChoices.length ? `Add-ons: ${selectedChoices.map(t => t.portion ? `${t.name} (${t.portion})` : t.name).join(', ')}` : '',
               note.trim(),
             ]
               .filter(Boolean)
               .join(" · ") || product.description;
           onAdd({
-            id: crypto.randomUUID(),
+            id: editing?.id ?? crypto.randomUUID(),
             productId: product.id,
             name: product.name,
             summary,
             price,
-            quantity: 1,
-            selection: {kind:'product',baseId:base||undefined,brothId:broth||undefined,fillings:selectedFillings.length ? selectedFillings : undefined,temperature:customizable?temperature:undefined,sweetness:product.sugarLevels.length?Number(sweetness):undefined,ice:temperature==='Cold'&&product.iceLevels.length?ice:undefined,toppings:selected,note:note.trim()},
+            quantity: editing?.quantity ?? 1,
+            selection: {kind:'product',baseId:baseChoice?.id,brothId:brothChoice?.id,fillings:selectedFillings.length ? selectedFillings : undefined,temperature:customizable?temperature:undefined,sweetness:customizable&&product.sugarLevels.length?Number(sweetness):undefined,ice:customizable&&temperature==='Cold'&&product.iceLevels.length?ice:undefined,toppings:selectedChoices.map(t => t.id),note:note.trim()},
           });
         }}
       >
+        <div className="min-w-0 space-y-4">
         {!!product.customization.bases.length && (
           <label className="block text-sm font-semibold">
             Base
@@ -2036,44 +1731,19 @@ function Customize({
             </select>
           </label>
         )}
-        {!!broths.length && (
-          <label className="block text-sm font-semibold">
-            Broth
-            <select
-              className={`${input} mt-2 font-normal`}
-              value={broth}
-              onChange={(e) => setBroth(e.target.value)}
-            >
-              <option value="" disabled>Choose a broth</option>
-              {broths.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {group && <fieldset className="space-y-2">
-          <legend className="text-sm font-semibold">{group.label}</legend>
-          <p role="status" className="text-sm text-muted">{filled}/{group.requiredTotal} selected per bowl</p>
-          {group.choices.map(({ id, name, image }) => <div key={id} className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-2 text-sm">
-            <span className="flex min-w-0 items-center gap-2">{image && <Image src={image} alt="" width={36} height={36} unoptimized className="size-9 rounded-lg object-cover" />}{name}</span>
-            <div className="flex items-center gap-2">
-              <button type="button" aria-label={`Decrease ${name}`} className={`${secondary} min-w-11 px-2 disabled:cursor-not-allowed`} disabled={!fillings[id]} onClick={() => setFillings((current) => ({ ...current, [id]: Math.max(0, (current[id] ?? 0) - 1) }))}>−</button>
-              <span className="tabular-nums">{fillings[id] ?? 0}</span>
-              <button type="button" aria-label={`Increase ${name}`} className={`${secondary} min-w-11 px-2 disabled:cursor-not-allowed`} disabled={filled >= group.requiredTotal} onClick={() => setFillings((current) => Object.values(current).reduce((sum, n) => sum + n, 0) >= group.requiredTotal ? current : { ...current, [id]: (current[id] ?? 0) + 1 })}>+</button>
-            </div>
-          </div>)}
+        {!!broths.length && <fieldset className="min-w-0"><legend>Broth</legend><p className={posStyles.help}>Choose one, included in the price.</p><div className={posStyles.broths}>{broths.map(b => <label key={b.id} className={posStyles.choice}><input type="radio" name={`${formId}-broth`} value={b.id} checked={broth === b.id} onChange={() => setBroth(b.id)} />{b.image && <Image src={b.image} alt="" width={32} height={32} unoptimized /> }<span className="wrap-anywhere">{b.name}</span></label>)}</div></fieldset>}
+        {group && <fieldset className="min-w-0"><legend>{group.label}</legend><p role="status" className={posStyles.help}>{filled} of {group.requiredTotal} included fillings selected</p>
+          {group.choices.map(({ id, name, image }) => <div key={id} className={posStyles.filling}><span className="flex min-w-0 items-center gap-2 wrap-anywhere">{image && <Image src={image} alt="" width={32} height={32} unoptimized />}{name}</span><Stepper label={name} quantity={fillings[id] ?? 0} min={0} max={(fillings[id] ?? 0) + Math.max(0, group.requiredTotal - filled)} onChange={quantity => setFillings(current => ({ ...current, [id]: quantity }))} /></div>)}
         </fieldset>}
         {customizable && (
           <OptionChips
             label="Temperature"
-            options={product.temperatures ?? ["Cold", "Warm"]}
+            options={allowedTemperatures}
             selected={[temperature]}
             onSelect={setTemperature}
           />
         )}
-        {product.sugarLevels.length > 0 && (
+        {customizable && product.sugarLevels.length > 0 && (
           <OptionChips
             label="Sugar level"
             options={product.sugarLevels}
@@ -2091,26 +1761,23 @@ function Customize({
               onSelect={setIce}
             />
           )}
-        {!!choices.length && product.maxToppings > 0 && (
-          <fieldset>
-            <legend className="mb-2 text-sm font-semibold">
-              Paid add-ons{" "}
-              <span className="font-normal text-muted">
-                · {selected.length} of {product.maxToppings} selected
-              </span>
-            </legend>
+        </div>
+        <div className="min-w-0 space-y-4">
+        {!!choices.length && (product.maxToppings > 0 || selectedChoices.length > 0) && (
+          <fieldset className="min-w-0">
+            <legend>Paid add-ons</legend><p role="status" className={posStyles.help}>{selectedChoices.length} of {product.maxToppings} selected · One portion per choice</p>
             {choices.map((t) => (
               <label
                 key={t.id}
-                className="flex min-h-11 items-center justify-between gap-3 border-b border-border py-2 text-xs"
+                className={posStyles.choice}
               >
-                <span className="flex items-center gap-3">
+                <span className="flex min-w-0 items-center gap-2">
                   <input
                     type="checkbox"
                     className="size-5 accent-primary"
                     checked={selected.includes(t.id)}
                     disabled={
-                      selected.length >= product.maxToppings &&
+                      selectedChoices.length >= product.maxToppings &&
                       !selected.includes(t.id)
                     }
                     onChange={(e) =>
@@ -2122,27 +1789,25 @@ function Customize({
                     }
                   />
                   {t.image && <Image src={t.image} alt="" width={36} height={36} unoptimized className="size-9 rounded-lg object-cover" />}
-                  <span>{t.name}{t.portion && ` (${t.portion})`}</span>
+                  <span className="wrap-anywhere">{t.name}{t.portion && <small className="block text-muted">{t.portion}</small>}</span>
                 </span>
-                <span className="shrink-0 text-muted">+{money(t.price)}</span>
+                <span className="ml-auto shrink-0 text-xs font-semibold tabular-nums">+{money(t.price)}</span>
               </label>
             ))}
           </fieldset>
         )}
-        <label className="block text-sm font-semibold">
-          Item note (optional)
+        <details>
+          <summary className={posStyles.note}>Item note (optional){note && ' · added'}</summary>
+          <label className="block"><span className="sr-only">Item note</span>
           <textarea
             maxLength={200}
             value={note}
             onChange={(e) => setNote(e.target.value)}
-            className={`${input} mt-2 py-3 font-normal`}
             rows={2}
           />
         </label>
-        <button disabled={!valid} className={`${button} w-full disabled:cursor-not-allowed`}>
-          <Plus size={16} />
-          Add to bag · {money(price)}
-        </button>
+        </details>
+        </div>
       </form>
     </Modal>
   );

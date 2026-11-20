@@ -22,6 +22,7 @@ const playfair = localFont({
 
 export const metadata: Metadata = {
   title: "Delisoy · Staff workspace",
+  icons: { icon: { url: "/images/branding/icon.png", type: "image/png" } },
   description:
     "A calmer workspace for Delisoy bazaar orders, preparation, and pickup.",
   robots: { index: false, follow: false },

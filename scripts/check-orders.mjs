@@ -1,0 +1,225 @@
+/* eslint-disable @typescript-eslint/no-unused-expressions -- Playwright MCP evaluates this function expression. */
+/** Run with Playwright MCP browser_run_code_unsafe (filename: scripts/check-orders.mjs). */
+async (page) => {
+  const base = 'http://localhost:3002';
+  const assert = (condition, message) => { if (!condition) throw new Error(message); };
+  const text = async (value) => page.getByText(value, { exact: true }).first().waitFor();
+  const width = (value, height) => page.setViewportSize({ width: value, height });
+  const failures = new Map();
+  const writes = [];
+  const errors = [];
+  const orders = Array.from({ length: 24 }, (_, i) => {
+    const status = i < 3 ? 'AwaitingVerification' : i < 16 ? 'Confirmed' : i < 19 ? 'Preparing' : i < 22 ? 'Ready' : i === 22 ? 'Completed' : 'Cancelled';
+    const name = ['Alya Putri','Daniel Wijaya','Nadia Sari','Kevin Tan','Sarah Lim','Rizky Pratama','Michelle Lee','Bima Aditya','Putri Wibowo','Aditya Hadi','Hana Sari','Intan Dewi'][i % 12];
+    return { id: `DL-FX-${1040 + i}`, queue: `A${String(i + 1).padStart(3, '0')}`, status, payment: i < 3 || i === 15 ? 'Unpaid' : 'Paid', paymentProof: i < 2 ? { uploadedAt: '2026-11-19T03:30:00.000Z' } : undefined, source: ['Preorder', 'App_Onsite', 'Cashier'][i % 3], method: i === 15 || i === 18 ? 'Cash' : 'QRIS', contact: `${name} · 081200001${String(i).padStart(2, '0')}`, date: new Date(Date.UTC(2026, 10, 19, 3, i)).toISOString(), items: [{ id: `item-${i}`, productId: 'soy-pudding', name: 'Soy Pudding', summary: 'Classic soy', unitPrice: 25000, quantity: i % 3 + 1 }] };
+  });
+  orders[0].items.push(...['Jasmine Soy Milk Tea', 'Black Sesame Tangyuan', 'Brown Sugar Soy Pudding'].map((name, index) => ({ ...orders[0].items[0], id: `extra-${index}`, name, quantity: 1, summary: ['Cold · Less ice · 50% sweetness · Add-ons: Grass jelly', 'Warm · Included: 2 × red bean, 1 × peanut', 'Add-ons: Peanut crumble'][index] })));
+  orders[0].note = 'Pack toppings separately.';
+  const event = { name: 'Delisoy Campus Bazaar', location: 'Delisoy booth', date: '2026-11-19', pickup: '10:00–16:00 WIB', deadline: '', period: 'Bazar_Open' };
+  const admin = { name: 'Fixture Staff', role: 'admin' };
+  let failList = false;
+  await page.unroute('**/api/**');
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/api/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const [, id, action] = path.match(/^\/api\/admin\/orders\/([^/]+)(?:\/([^/]+))?$/) ?? [];
+    const order = orders.find(row => row.id === id);
+    const success = data => route.fulfill({ json: { data } });
+    const fail = (status, message) => route.fulfill({ status, json: { error: { message } } });
+    const body = () => request.postDataJSON();
+    if (request.method() === 'GET') {
+      if (path === '/api/auth/me') return success(admin);
+      if (path === '/api/event') return success(event);
+      if (path === '/api/admin/orders') return failList ? fail(503, 'Fixture connection failed.') : success(orders);
+      if (action === 'payment-proof') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><text y="20">Fixture proof</text></svg>' });
+      if (order) {
+        if (failures.get(id) === 'before') order.status = 'Preparing';
+        return success(order);
+      }
+      return success([]);
+    }
+    assert(request.method() === 'PATCH' && order && (action === 'status' || action === 'payment'), `Unexpected write: ${path}`);
+    writes.push({ id, action, body: body() });
+    if (action === 'payment') {
+      assert(order.paymentProof?.uploadedAt === body().proofUploadedAt && body().method === 'QRIS', 'Manual verification must use the reviewed proof');
+      order.payment = 'Paid'; order.status = 'Confirmed';
+      return success(order);
+    }
+    if (failures.get(id) === 'between') { order.status = 'Cancelled'; return fail(409, 'Invalid order status transition.'); }
+    if (failures.get(id) === 'failure') return fail(503, 'Fixture write unavailable.');
+    const next = { Confirmed: 'Preparing', Preparing: 'Ready', Ready: 'Completed' }[order.status];
+    assert(order.payment === 'Paid' && next && body().status === next, 'Only the explicit, valid next paid transition may be requested');
+    order.status = next;
+    return success(order);
+  });
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const rowCheck = (queue) => page.getByRole('checkbox', { name: `Select order ${queue}`, exact: true });
+  const rowCount = () => page.locator('tbody tr').count();
+  const status = async (name) => {
+    await page.getByRole('navigation', { name: 'Order status' }).getByRole('button', { name: new RegExp(`^${name} \\d+$`) }).click();
+    await page.getByRole('heading', { name: `${name} results`, exact: true }).waitFor();
+  };
+  const range = (label) => text(`Showing ${label}`);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const report = [];
+  for (const [w, h] of [[1440, 900], [1920, 1080], [768, 900], [390, 844]]) {
+    await width(w, h);
+    await page.goto(`${base}/orders`);
+    await range('1–10 of 22 orders');
+    assert(await rowCount() === 10, `${w}: page size`);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${w}: horizontal overflow`);
+    assert(await page.getByRole('link', { name: 'Review payment for A001' }).isVisible(), `${w}: review link`);
+    const row = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: /A001/ }) });
+    assert(await page.getByRole('columnheader', { name: 'Date & Time' }).count() === 1, `${w}: separate date heading`);
+    assert((await row.locator('time').innerText()).split('\n').map(line => line.trim()).join(' ') === '19 Nov 10:00 WIB', `${w}: explicit WIB date and time`);
+    assert(await row.getByRole('list', { name: 'Items for order A001', exact: true }).getByRole('listitem').count() === 2, `${w}: two complete item lines in preview`);
+    assert(await row.getByText(/Less ice.*Add-ons: Grass jelly/).isVisible() && await row.getByText(/Pack toppings separately/).isVisible(), `${w}: preparation details visible inline`);
+    assert(!await row.getByText('Black Sesame Tangyuan', { exact: true }).isVisible(), `${w}: extra items are initially collapsed`);
+    const more = row.getByRole('button', { name: 'Show all items (4) for order A001', exact: true });
+    if (w < 1024) await more.tap().catch(() => more.click());
+    else await more.press('Enter');
+    assert(await row.getByText(/Included: 2 × red bean/).isVisible() && await row.getByText(/Add-ons: Peanut crumble/).isVisible(), `${w}: all preparation details expand in place`);
+    assert(new URL(page.url()).pathname === '/orders', `${w}: expansion does not navigate`);
+    await row.getByRole('button', { name: 'Show fewer items for order A001', exact: true }).click();
+    assert(!await row.getByText('Black Sesame Tangyuan', { exact: true }).isVisible(), `${w}: extra items can collapse again`);
+    if (w < 1024) {
+      await button('Open navigation').click();
+      await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: /^Orders/ }).waitFor();
+      await page.keyboard.press('Escape');
+      assert(await button('Open navigation').evaluate(el => document.activeElement === el), 'Navigation should restore focus');
+    }
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    await page.addStyleTag({ content: 'nextjs-portal { display:none }' });
+    await page.screenshot({ path: `../.playwright-mcp/orders-after-${w}.png`, animations: 'disabled' });
+    report.push(`${w}: layout, ten rows, manual review link, no horizontal overflow${w < 1024 ? ', keyboard drawer' : ''}`);
+  }
+  await width(1440, 900);
+  report.push('Dedicated Date & Time, inline customization and notes, and expandable item lists');
+  const download = page.waitForEvent('download');
+  await button('Export CSV').click();
+  assert((await download).suggestedFilename() === 'delisoy-orders.csv', 'CSV download');
+  await text('Orders exported.');
+  assert(await rowCheck('A001').count() === 0, 'Screenshot upload cannot be selected');
+  await status('Awaiting verification');
+  assert(await page.getByRole('checkbox').count() === 0, 'Verification view contains no selection');
+  assert(writes.length === 0, 'Viewing a proof state never records payment');
+  await page.getByRole('link', { name: 'Review payment for A001' }).click();
+  await page.getByRole('img', { name: 'Payment screenshot for A001' }).waitFor();
+  assert(writes.length === 0, 'Opening details never records payment');
+  await button('Verify payment & mark received').click();
+  await text('QRIS verified and marked received.');
+  assert(writes.length === 1 && writes[0].action === 'payment', 'Payment mutation occurs only on detail');
+  await page.getByRole('link', { name: 'Back to orders' }).click();
+  await range('1–2 of 2 orders');
+  report.push('Manual payment proof and detail return; CSV download');
+
+  await status('Received');
+  await range('1–10 of 14 orders');
+  const all = () => page.getByRole('checkbox', { name: /Select all eligible/ });
+  await rowCheck('A001').focus();
+  await page.keyboard.press('Space');
+  assert(await all().evaluate(el => el.indeterminate), 'Partial selection marks Select All indeterminate');
+  await all().check();
+  await text('10 selected');
+  assert(writes.length === 1, 'Checkboxes must not mutate orders');
+  await button('Next').click();
+  await range('11–14 of 14 orders');
+  assert(await rowCount() === 4 && await rowCheck('A016').count() === 0 && await page.getByText('10 selected', { exact: true }).count() === 0, 'Page change clears selection; unpaid never selectable');
+  await all().check();
+  await text('3 selected');
+  const jump = page.getByRole('textbox', { name: 'Go to page' });
+  await jump.fill('3');
+  await jump.press('Enter');
+  await text('Enter a page from 1 to 2.');
+  await jump.fill('1');
+  await jump.press('Enter');
+  await range('1–10 of 14 orders');
+  assert(await page.locator('input[type=checkbox]:checked').count() === 0, 'Go to page clears selection');
+  await button('Page 2').click();
+  const detail = page.locator('tbody').getByRole('link', { name: /View details/ }).first();
+  await detail.click();
+  await page.getByRole('link', { name: 'Back to orders' }).click();
+  await range('11–14 of 14 orders');
+  await all().check();
+  await page.getByRole('combobox', { name: 'Order source' }).selectOption('Preorder');
+  assert(!new URL(page.url()).searchParams.has('page'), 'Changing a filter resets page');
+  assert(await page.locator('input[type=checkbox]:checked').count() === 0, 'Changing a filter clears selection');
+  await page.getByRole('combobox', { name: 'Payment status' }).selectOption('Paid');
+  await page.getByRole('combobox', { name: 'Paid method' }).selectOption('QRIS');
+  await page.getByRole('searchbox', { name: 'Search orders' }).fill('Kevin');
+  await range('1–1 of 1 order');
+  await page.getByRole('searchbox').fill('no-match');
+  await text('No orders match this view');
+  await range('0 of 0 orders');
+  assert(await button('Next').isDisabled(), 'Empty state disables pagination');
+  await button('Clear filters').click();
+  await range('1–10 of 22 orders');
+  await page.goto(`${base}/orders?status=Active&payment=Paid&method=QRIS`);
+  await range('1–10 of 18 orders');
+  await button('Next').click();
+  await range('11–18 of 18 orders');
+  assert(new URL(page.url()).searchParams.get('method') === 'QRIS', 'Page navigation preserves filters');
+  await button('Previous').click();
+  await range('1–10 of 18 orders');
+  report.push('Pagination: current page only, previous/next/numbers, Enter and validation, URLs/detail return, combined filters and empty state');
+
+  await page.goto(`${base}/orders?status=All`);
+  await button('Page 2').click();
+  await range('11–20 of 24 orders');
+  const mixed = page.getByRole('checkbox', { name: /^Select order/ });
+  assert(await all().count() === 0 && await mixed.count() > 1, 'Mixed pages require an explicit fulfillment stage first');
+  await rowCheck('A017').check();
+  assert(await rowCheck('A015').count() === 0, 'Other stages cannot join a selected group');
+  await button('Clear selection').click();
+  await status('Received');
+  await rowCheck('A004').check();
+  await rowCheck('A005').check();
+  await rowCheck('A006').check();
+  await rowCheck('A007').check();
+  failures.set(orders[4].id, 'before');
+  failures.set(orders[5].id, 'between');
+  failures.set(orders[6].id, 'failure');
+  await button('Mark as preparing').dblclick();
+  await text('1 order marked preparing.');
+  await text('3 orders were not confirmed. Check the latest status before retrying.');
+  await page.getByRole('alert').getByText(/Invalid order status transition/).waitFor();
+  assert(writes.length === 4 && !writes.some(write => write.id === orders[4].id), 'Skip stale rows during preflight, handle server conflict, do not duplicate writes');
+  await button('Dismiss result').click();
+  await status('Preparing');
+  await rowCheck('A004').check();
+  await rowCheck('A005').check();
+  failures.delete(orders[4].id);
+  await button('Mark as ready for pickup').click();
+  await text('2 orders marked ready for pickup.');
+  await status('Ready for pickup');
+  await rowCheck('A004').check();
+  await rowCheck('A005').check();
+  await button('Mark as picked up').click();
+  await page.getByRole('dialog', { name: 'Confirm pickup' }).waitFor();
+  assert(writes.length === 6, 'Opening pickup confirmation must not mutate orders');
+  await page.keyboard.press('Escape');
+  assert(await page.getByRole('dialog').count() === 0, 'Escape closes pickup confirmation');
+  await button('Mark as picked up').click();
+  await button('Confirm pickup (2)').click();
+  await text('2 orders marked picked up.');
+  assert(orders[3].status === 'Completed' && orders[4].status === 'Completed' && writes.length === 8, 'Batch pickup updates only confirmed orders');
+  report.push('All three transitions, multi-row update, page/stage eligibility, preflight staleness, server conflict, partial failure and duplicate-submit protection');
+
+  await width(390, 844);
+  await page.getByRole('combobox', { name: 'Order status' }).selectOption('Preparing');
+  await range('1–3 of 3 orders');
+  await rowCheck('A017').check();
+  await text('1 selected');
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Mobile selected toolbar must fit');
+  await button('Clear selection').click();
+  failList = true;
+  await page.goto(`${base}/orders`);
+  await page.getByRole('alert').getByText(/Could not load orders/).waitFor({ timeout: 15000 });
+  failList = false;
+  await button('Retry connection').click();
+  await page.getByRole('table').waitFor();
+  assert(errors.length === 0, errors.join('\n'));
+  report.push('Mobile status selector, selection and toolbar; load error and retry; no browser page errors');
+  return report;
+}

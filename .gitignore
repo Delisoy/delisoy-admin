@@ -3,6 +3,10 @@ node_modules/
 *.tsbuildinfo
 .env*
 !.env.example
-scripts/
+scripts/*
+!scripts/check.mts
+!scripts/check-orders.mjs
+!scripts/check-products.mjs
+!scripts/check-pos.mjs
 .playwright-mcp/
 anti-slop/

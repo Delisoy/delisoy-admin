@@ -36,9 +36,29 @@ export function useWorkspace() {
     client.setQueryData<Workspace>(['workspace'], current => current && ({ ...current, unavailable: [...current.unavailable.filter(productId => productId !== id), ...(saved.available ? [] : [id])] }));
     void client.invalidateQueries({ queryKey: ['workspace'] });
   }
+  async function saveProduct(product: Workspace['catalog'][number], isNew: boolean) {
+    const draft = catalogProductSchema.parse(product);
+    const saved = await api<typeof draft>(isNew ? '/admin/products' : `/admin/products/${encodeURIComponent(draft.id)}`, isNew ? 'POST' : 'PUT', draft);
+    await client.cancelQueries({ queryKey: ['workspace'] });
+    client.setQueryData<Workspace>(['workspace'], current => current && ({ ...current, catalog: isNew ? [...current.catalog.filter(item => item.id !== draft.id), { ...draft, ...saved }] : current.catalog.map(item => item.id === draft.id ? { ...draft, ...saved } : item) }));
+    void client.invalidateQueries({ queryKey: ['workspace'] });
+  }
   async function saveSalesSettings(settings: SalesSettings) {
     await api('/admin/event/sales', 'PATCH', settings);
     await client.invalidateQueries({ queryKey: ['workspace'] });
+  }
+  async function createWalkIn(order: Order) {
+    if (order.items.some(item => !item.selection)) throw new Error('Re-add items before checkout.');
+    try {
+      return await fetchOrder('/admin/orders', 'POST', {
+        requestKey: order.requestKey,
+        items: order.items.map(item => ({ productId: item.productId, quantity: item.quantity, selection: item.selection })),
+        contact: { name: order.name, phone: order.phone, orderType: 'Pickup', address: '' },
+        note: order.note, voucher: false, method: 'QRIS', verifiedTotal: order.costs?.total,
+      });
+    } finally {
+      void client.invalidateQueries({ queryKey: ['workspace'] });
+    }
   }
   async function save(next:Workspace) {
     workspaceSchema.parse(next);
@@ -59,5 +79,5 @@ export function useWorkspace() {
       }
     } finally { await client.invalidateQueries({queryKey:['workspace']}); }
   }
-  return {workspace,ready:query.isSuccess,storageError:query.error?.message??'',save,saveEventDetails,saveSalesSettings,setAvailability};
+  return {workspace,ready:query.data !== undefined,storageError:query.error?.message??'',retryWorkspace:query.refetch,save,saveProduct,saveEventDetails,saveSalesSettings,setAvailability,createWalkIn};
 }
