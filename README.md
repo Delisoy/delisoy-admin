@@ -16,7 +16,8 @@ Open http://localhost:3002.
 ## Screens
 
 - `/`: order counts, recorded demo payments, latest orders, popular items, activity.
-- `/orders`: search and filter orders; inspect items, record manual payments, advance preparation, cancel with a reason, export CSV.
+- `/orders`: search, filter, export CSV, and open a detail page by clicking any part of an order row.
+- `/orders/[id]`: review QRIS proof, advance fulfillment, cancel with a reason, or restore a cancelled order. Set `CUSTOMER_SITE_URL` if re-upload links should point to a customer site other than `https://delisoy.shop`.
 - `/pos`: product customization, Build Your Bowl, quantity controls, customer details, order creation.
 - The old `/preparation` URL redirects to `/orders`. The active queue starts with orders awaiting QRIS verification; verify and advance from the detail view.
 - `/products`: add/edit product details, prices, images, allowed sugar/ice levels and defaults, default temperature/base, topping choices and limits, visibility, and availability. POS reads saved configuration.

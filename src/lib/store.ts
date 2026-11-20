@@ -1,17 +1,24 @@
 "use client";
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './api';
-import { seedWorkspace, workspaceSchema, type Workspace, type Order, type SalesSettings } from './workspace';
+import { orderSchema, seedWorkspace, workspaceSchema, type Workspace, type Order, type SalesSettings } from './workspace';
 import { catalogProductSchema } from './catalog';
 
-type ServerOrder = { id:string;queue?:string;paymentProof?:{uploadedAt:string};paymentNote?:string;contact:string;customer?:{name:string;phone:string};source:Order['source'];status:Order['status'];payment:Order['payment'];method:Order['method'];date:string;note?:string;cancellationReason?:string;costs:NonNullable<Order['costs']>;items:{id:string;productId:string;name:string;summary:string;unitPrice:number;quantity:number;selection:unknown}[] };
+type ServerOrder = Omit<Order, 'name' | 'phone' | 'note' | 'items'> & {contact:string;customer?:{name:string;phone:string};note?:string;items:(Omit<Order['items'][number], 'price'> & {unitPrice:number})[]};
+function toOrder(order: ServerOrder): Order {
+  const [name, ...phone] = order.contact.split(' · ');
+  return orderSchema.parse({ ...order, name: order.customer?.name ?? name, phone: order.customer?.phone ?? phone.join(' · '), note: order.note ?? '', items: order.items.map(item => ({ ...item, price: item.unitPrice })) });
+}
+export async function fetchOrder(path: string, method = 'GET', body?: unknown) {
+  return toOrder(await api<ServerOrder>(path, method, body));
+}
 async function all<T>(path:string):Promise<T[]> {
   const result:T[]=[];
   for(let offset=0;;offset+=100){const page=await api<T[]>(`${path}?limit=100&offset=${offset}`);result.push(...page);if(page.length<100)return result;}
 }
 async function load():Promise<Workspace> {
   const [orders,products,event,audit]=await Promise.all([all<ServerOrder>('/admin/orders'),all<Record<string,unknown>>('/admin/products'),api<Workspace['event']>('/event'),api<Workspace['audit']>('/admin/audit')]);
-  return workspaceSchema.parse({version:1,event,audit,unavailable:products.filter(p=>p.available===false).map(p=>p.id),catalog:products.map(p=>catalogProductSchema.parse({...p,sugarLevels:p.sugarLevels??((p.customization as {temperature?:string}).temperature?[0,25,50,75,100]:[]),defaultSugar:p.defaultSugar??((p.customization as {temperature?:string}).temperature?50:null),iceLevels:p.iceLevels??[],defaultIce:p.defaultIce??null,maxToppings:p.maxToppings??(p.customization as {toppings:unknown[]}).toppings.length})),orders:orders.map(o=>{const [name,...phone]=o.contact.split(' · ');return {...o,name:o.customer?.name??name,phone:o.customer?.phone??phone.join(' · '),note:o.note??'',items:o.items.map(i=>({...i,price:i.unitPrice}))};})});
+  return workspaceSchema.parse({version:1,event,audit,unavailable:products.filter(p=>p.available===false).map(p=>p.id),catalog:products.map(p=>catalogProductSchema.parse({...p,sugarLevels:p.sugarLevels??((p.customization as {temperature?:string}).temperature?[0,25,50,75,100]:[]),defaultSugar:p.defaultSugar??((p.customization as {temperature?:string}).temperature?50:null),iceLevels:p.iceLevels??[],defaultIce:p.defaultIce??null,maxToppings:p.maxToppings??(p.customization as {toppings:unknown[]}).toppings.length})),orders:orders.map(toOrder)});
 }
 export function useWorkspace() {
   const client=useQueryClient();

@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { useSearchParams } from 'next/navigation';
 import Link from "next/link";
 import Image from "next/image";
 import {
@@ -30,8 +31,8 @@ import {
   MessageCircle,
 } from "lucide-react";
 import { useForm, useWatch } from "react-hook-form";
-import { useQueryClient } from "@tanstack/react-query";
-import { api } from "@/lib/api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ApiError } from "@/lib/api";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { products } from "@/data/products";
 import { newProduct } from '@/lib/catalog';
@@ -40,7 +41,7 @@ import { ProductEditor } from "./product-editor";
 import { OptionChips } from "./option-chips";
 import { SidebarAccount } from "./auth-gate";
 import type { Product } from "@/types/shop";
-import { useWorkspace } from "@/lib/store";
+import { fetchOrder, useWorkspace } from "@/lib/store";
 import {
   costs,
   salesSettingsSchema,
@@ -93,16 +94,12 @@ function Badge({ status }: { status: Status }) {
     </span>
   );
 }
-/** wa.me link with a ready-made message, or null when the order has no usable Indonesian mobile number. */
 function whatsappLink(order: Order) {
+  if (!/^\+?[\d\s()\-]+$/.test(order.phone.trim())) return null;
   const digits = order.phone.replace(/\D/g, "");
   const intl = digits.startsWith("0") ? `62${digits.slice(1)}` : digits.startsWith("8") ? `62${digits}` : digits;
   if (!/^628\d{7,12}$/.test(intl)) return null;
-  const number = order.queue ? `${order.queue} (${order.id})` : order.id;
-  const text = order.status === "Ready"
-    ? `Halo ${order.name}, pesanan Delisoy ${number} sudah siap diambil di booth kami. Terima kasih!`
-    : `Halo ${order.name}, ini Delisoy. Mengenai pesanan ${number} kamu: `;
-  return `https://wa.me/${intl}?text=${encodeURIComponent(text)}`;
+  return `https://wa.me/${intl}`;
 }
 /** Paid, screenshot waiting for staff ("Check"), or nothing received yet ("Unpaid"). */
 function paymentState(order: Order): "Paid" | "Check" | "Unpaid" {
@@ -130,10 +127,12 @@ function Modal({
   title,
   children,
   onClose,
+  busy = false,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
+  busy?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -154,10 +153,10 @@ function Modal({
       onClose={onClose}
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        if (!busy) onClose();
       }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (!busy && e.target === e.currentTarget) onClose();
       }}
       className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-xl overflow-y-auto rounded-3xl border border-border bg-surface p-0 text-foreground shadow-xl backdrop:bg-[#20291b]/40"
     >
@@ -168,6 +167,7 @@ function Modal({
         <button
           aria-label="Close dialog"
           onClick={onClose}
+          disabled={busy}
           className="flex size-11 items-center justify-center rounded-full hover:bg-soft"
         >
           <X size={20} />
@@ -178,13 +178,10 @@ function Modal({
   );
 }
 
-export function Admin({ screen }: { screen: string }) {
-  const { workspace, ready, storageError, save } = useWorkspace();
+export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 'https://delisoy.shop' }: { screen: string; orderId?: string; backHref?: string; customerOrigin?: string }) {
+  const { workspace, ready, storageError } = useWorkspace();
   const [mobileNav, setMobileNav] = useState(false);
-  const [selected, setSelected] = useState<string>();
   const [notice, setNotice] = useState("");
-  const [saving, setSaving] = useState(false);
-  const savingRef = useRef(false);
   const sidebar = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!mobileNav) return;
@@ -224,35 +221,6 @@ export function Admin({ screen }: { screen: string }) {
   const active = orders.filter(
     (o) => !["Completed", "Cancelled"].includes(o.status),
   );
-  const selectedOrder = orders.find((o) => o.id === selected);
-  async function updateOrder(id: string, patch: Partial<Order>, text: string) {
-    if (savingRef.current) return;
-    savingRef.current = true;
-    setSaving(true);
-    try { await save({
-      ...workspace,
-      orders: orders.map((o) => (o.id === id ? { ...o, ...patch } : o)),
-      audit: [
-        { id: crypto.randomUUID(), text, date: new Date().toISOString() },
-        ...workspace.audit,
-      ].slice(0, 60),
-    }); setNotice(text); }
-    catch(error) { setNotice(error instanceof Error ? error.message : 'Could not save order.'); }
-    finally { savingRef.current = false; setSaving(false); }
-  }
-  function advance(order: Order) {
-    const status = nextStatus(order.status);
-    if (!status) return;
-    if (order.payment !== "Paid") {
-      setNotice("Verify payment before moving this order forward.");
-      return;
-    }
-    updateOrder(
-      order.id,
-      { status },
-      `${order.id} marked ${statusLabel(status).toLowerCase()}.`,
-    );
-  }
   function exportOrders() {
     const csv = [
       ["Order", "Customer", "Source", "Status", "Payment", "Total", "Created"],
@@ -419,7 +387,8 @@ export function Admin({ screen }: { screen: string }) {
           tabIndex={-1}
           className="mx-auto w-full max-w-[1600px] px-5 py-7 outline-none md:px-8 xl:px-10 xl:py-9"
         >
-          <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
+           {orderId ? <OrderDetailPage orderId={orderId} backHref={backHref} customerOrigin={customerOrigin} /> : <>
+           <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
             <div>
               <p className="mb-2 text-xs text-muted">
                 {screen === "overview"
@@ -476,18 +445,17 @@ export function Admin({ screen }: { screen: string }) {
                   orders={orders}
                   event={workspace.event}
                   audit={workspace.audit}
-                  onSelect={setSelected}
                 />
               )}
               {screen === "orders" && (
-                <Orders orders={orders} onSelect={setSelected} />
-              )}
+                 <Suspense fallback={<p role="status">Loading order filters…</p>}><Orders orders={orders} /></Suspense>
+               )}
               {screen === "pos" && <POS onNotice={setNotice} />}
               {screen === "event" && <EventForm />}
               {screen === "sales" && <SalesForm />}
-              {screen === "products" && <Products />}
-            </>
-          )}
+               {screen === "products" && <Products />}
+             </>
+           )}</>}
           <footer className="mt-10 flex flex-wrap justify-between gap-2 border-t border-border pt-5 text-[11px] text-muted">
             <span>
               Delisoy staff workspace <span className="mx-2">·</span> Made for a
@@ -505,16 +473,6 @@ export function Admin({ screen }: { screen: string }) {
       >
         {notice}
       </div>
-      {selectedOrder && (
-        <OrderDetail
-          key={selectedOrder.id}
-          saving={saving}
-          order={selectedOrder}
-          onClose={() => setSelected(undefined)}
-          onAdvance={() => advance(selectedOrder)}
-          onUpdate={(patch, text) => updateOrder(selectedOrder.id, patch, text)}
-        />
-      )}
     </div>
   );
 }
@@ -523,12 +481,10 @@ function Overview({
   orders,
   event,
   audit,
-  onSelect,
 }: {
   orders: Order[];
   event: Event;
   audit: { id: string; text: string; date: string }[];
-  onSelect: (id: string) => void;
 }) {
   const active = orders.filter(
     (o) => !["Completed", "Cancelled"].includes(o.status),
@@ -628,7 +584,6 @@ function Overview({
             </div>
             <OrderTable
               orders={orders.slice(0, 5)}
-              onSelect={onSelect}
               compact
             />
           </section>
@@ -757,11 +712,11 @@ function Overview({
 
 function OrderTable({
   orders,
-  onSelect,
+  filters = '',
   compact = false,
 }: {
   orders: Order[];
-  onSelect: (id: string) => void;
+  filters?: string;
   compact?: boolean;
 }) {
   if (!orders.length)
@@ -774,7 +729,7 @@ function OrderTable({
     <div className="overflow-x-auto">
       <table className="w-full text-left text-xs">
         <caption className="sr-only">
-          Orders. Select an order number to see details.
+          Orders. Open any row to see its details.
         </caption>
         <thead className="border-y border-border bg-cream/60 text-xs text-muted">
           <tr>
@@ -787,11 +742,11 @@ function OrderTable({
         </thead>
         <tbody className="divide-y divide-border">
           {orders.map((o) => (
-            <tr key={o.id} className="hover:bg-soft/40">
+            <tr key={o.id} className="relative hover:bg-soft/60 focus-within:bg-soft/60">
               <td className="px-5 py-3">
-                <button
-                  onClick={() => onSelect(o.id)}
-                  className="min-h-11 text-left focus-visible:outline-2 focus-visible:outline-primary"
+                <Link
+                  href={`/orders/${encodeURIComponent(o.id)}${filters ? `?${filters}` : ''}`}
+                  className="inline-flex min-h-11 flex-col justify-center text-left after:absolute after:inset-0 focus-visible:outline-2 focus-visible:outline-primary"
                 >
                   <span className="font-semibold text-primary">{o.queue ?? o.id}</span>
                   <span className="mt-1 block whitespace-nowrap text-[11px] text-muted">
@@ -799,7 +754,7 @@ function OrderTable({
                     {time(o.date)}
                     {o.queue && <span className="opacity-60"> · {o.id}</span>}
                   </span>
-                </button>
+                </Link>
               </td>
               <td className="whitespace-nowrap px-3 py-3 text-muted">
                 {sourceLabel(o.source)}
@@ -826,16 +781,27 @@ function OrderTable({
 }
 function Orders({
   orders,
-  onSelect,
 }: {
   orders: Order[];
-  onSelect: (id: string) => void;
 }) {
-  const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("Active");
-  const [source, setSource] = useState("All");
-  const [payment, setPayment] = useState("All");
-  const [method, setMethod] = useState("All");
+  const params = useSearchParams();
+  const stagesAndFilters = ['Active', 'AwaitingVerification', ...stages, 'Cancelled', 'All'];
+  function read(key: string, allowed: readonly string[], fallback: string) {
+    const value = params.get(key);
+    return value && allowed.includes(value) ? value : fallback;
+  }
+  const search = params.get('q') ?? '';
+  const status = read('status', stagesAndFilters, 'Active');
+  const source = read('source', ['All', 'Preorder', 'App_Onsite', 'Cashier'], 'All');
+  const payment = read('payment', ['All', 'Check', 'Unpaid', 'Paid'], 'All');
+  const method = read('method', ['All', 'Cash', 'QRIS'], 'All');
+  const filters = { q: search, status, source, payment, method };
+  const defaults = { q: '', status: 'Active', source: 'All', payment: 'All', method: 'All' };
+  const query = (values: typeof filters) => new URLSearchParams(Object.entries(values).filter(([key, value]) => value !== defaults[key as keyof typeof defaults])).toString();
+  function setFilter(key: keyof typeof filters, value: string) {
+    const next = query({ ...filters, [key]: value });
+    window.history.replaceState(null, '', next ? `/orders?${next}` : '/orders');
+  }
   const matchesStage = (o: Order, stage: string) => stage === 'All' || (stage === 'Active' ? !['Completed', 'Cancelled'].includes(o.status) : o.status === stage);
   const priority = (o: Order) => o.status === 'AwaitingVerification' ? 0 : ['Confirmed','Preparing','Ready'].includes(o.status) ? 1 : 2;
   const filtered = orders.filter(
@@ -852,10 +818,10 @@ function Orders({
     <>
     <section className={panel}>
       <div className="flex flex-wrap gap-1 border-b border-border p-3">
-        {["Active", "AwaitingVerification", ...stages, "Cancelled", "All"].map((s) => (
+        {stagesAndFilters.map((s) => (
           <button
             key={s}
-            onClick={() => setStatus(s)}
+            onClick={() => setFilter('status', s)}
             aria-pressed={status === s}
             className={`min-h-11 rounded-lg px-4 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-ring ${status === s ? "bg-primary text-surface" : "text-muted hover:bg-soft"}`}
           >
@@ -875,7 +841,7 @@ function Orders({
             placeholder="Search order, name, or phone…"
             type="search"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => setFilter('q', e.target.value)}
           />
         </label>
         <label className="flex items-center gap-2 text-xs text-muted">
@@ -884,7 +850,7 @@ function Orders({
           <select
             className={`${input} w-auto text-sm`}
             value={source}
-            onChange={(e) => setSource(e.target.value)}
+            onChange={(e) => setFilter('source', e.target.value)}
           >
             <option value="All">All sources</option>
             <option value="Preorder">Preorder</option>
@@ -897,7 +863,7 @@ function Orders({
           <select
             className={`${input} w-auto text-sm`}
             value={payment}
-            onChange={(e) => setPayment(e.target.value)}
+            onChange={(e) => setFilter('payment', e.target.value)}
           >
             <option value="All">All payments</option>
             <option value="Check">Check proof (screenshot uploaded)</option>
@@ -905,26 +871,20 @@ function Orders({
             <option value="Paid">Paid</option>
           </select>
         </label>
-        <label><span className="sr-only">Recorded payment method</span><select className={`${input} w-auto text-sm`} value={method} onChange={e => setMethod(e.target.value)}><option value="All">All payment methods</option><option value="Cash">Paid · Cash</option><option value="QRIS">Paid · QRIS</option></select></label>
+        <label><span className="sr-only">Recorded payment method</span><select className={`${input} w-auto text-sm`} value={method} onChange={e => setFilter('method', e.target.value)}><option value="All">All payment methods</option><option value="Cash">Paid · Cash</option><option value="QRIS">Paid · QRIS</option></select></label>
         {(search || method !== "All" ||
           status !== "Active" ||
           source !== "All" ||
           payment !== "All") && (
           <button
             className={secondary}
-            onClick={() => {
-              setSearch("");
-              setStatus("Active");
-              setSource("All");
-              setPayment("All");
-              setMethod("All");
-            }}
+            onClick={() => window.history.replaceState(null, '', '/orders')}
           >
             Clear filters
           </button>
         )}
       </div>
-      <OrderTable orders={filtered} onSelect={onSelect} />
+      <OrderTable orders={filtered} filters={query(filters)} />
       <div className="border-t border-border px-5 py-4 text-xs text-muted">
         Showing {filtered.length} of {orders.length} orders · awaiting verification first
       </div>
@@ -933,42 +893,52 @@ function Orders({
   );
 }
 
-function OrderDetail({
-  order,
-  saving,
-  onClose,
-  onAdvance,
-  onUpdate,
-}: {
-  order: Order;
-  saving: boolean;
-  onClose: () => void;
-  onAdvance: () => void;
-  onUpdate: (patch: Partial<Order>, text: string) => void;
-}) {
+function OrderDetailPage({ orderId, backHref, customerOrigin }: { orderId: string; backHref: string; customerOrigin: string }) {
+  const path = `/admin/orders/${encodeURIComponent(orderId)}`;
+  const query = useQuery({ queryKey: ['admin-order', orderId], queryFn: () => fetchOrder(path), retry: false, refetchOnWindowFocus: false });
+  return <div className="mx-auto max-w-6xl">
+    <Link href={backHref} className="mb-4 inline-flex min-h-11 items-center text-sm font-semibold text-primary underline focus-visible:outline-2 focus-visible:outline-ring">Back to orders</Link>
+    {query.data ? <OrderDetail key={orderId} order={query.data} path={path} customerOrigin={customerOrigin} /> : <>
+      <h1 className="font-editorial text-3xl">Order detail</h1>
+      {query.isPending ? <p role="status" className="mt-4">Loading order…</p> : <div className="mt-4 space-y-3"><p role="alert">{query.error instanceof ApiError && query.error.status === 404 ? 'Order not found.' : query.error?.message ?? 'Could not load the order.'}</p><button className={secondary} onClick={() => void query.refetch()}>Retry order details</button></div>}
+    </>}
+  </div>;
+}
+
+function OrderDetail({ order, path, customerOrigin }: { order: Order; path: string; customerOrigin: string }) {
   const [cancel, setCancel] = useState(false);
+  const [restore, setRestore] = useState(false);
+  const [notRefunded, setNotRefunded] = useState(false);
   const [reason, setReason] = useState("");
   const [paymentConfirm, setPaymentConfirm] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
-  const [rejectBusy, setRejectBusy] = useState(false);
-  const [rejectError, setRejectError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const [notice, setNotice] = useState('');
+  const lock = useRef(false);
   const client = useQueryClient();
   const proofUrl = order.paymentProof
     ? `/api/admin/orders/${encodeURIComponent(order.id)}/payment-proof?v=${encodeURIComponent(order.paymentProof.uploadedAt)}`
     : "";
-  async function reject() {
-    setRejectBusy(true);
-    setRejectError("");
+  async function change(suffix: string, body: unknown, message: string, method = 'PATCH') {
+    if (lock.current) return;
+    lock.current = true;
+    setSaving(true);
+    setActionError('');
+    setNotice('');
     try {
-      await api(`/admin/orders/${encodeURIComponent(order.id)}/payment-proof/reject`, "POST", { reason: rejectReason.trim() });
-      await client.invalidateQueries({ queryKey: ["workspace"] });
-      setRejecting(false);
-      setRejectReason("");
+      const updated = await fetchOrder(`${path}/${suffix}`, method, body);
+      await client.cancelQueries({ queryKey: ['admin-order', order.id], exact: true });
+      client.setQueryData(['admin-order', order.id], updated);
+      void client.invalidateQueries({ queryKey: ['workspace'] });
+      setNotice(message);
+      return updated;
     } catch (error) {
-      setRejectError(error instanceof Error ? error.message : "Could not send it back. Try again.");
+      setActionError(error instanceof Error ? error.message : 'Could not update the order.');
     } finally {
-      setRejectBusy(false);
+      lock.current = false;
+      setSaving(false);
     }
   }
   const [pickupConfirm, setPickupConfirm] = useState(false);
@@ -976,18 +946,54 @@ function OrderDetail({
   const total = costs(order.items,order.costs);
   const next = nextStatus(order.status);
   const whatsapp = whatsappLink(order);
+  const orderNumber = order.queue ?? order.id;
+  const restoreTarget = order.payment === 'Paid' ? (order.statusBeforeCancellation === 'Preparing' || order.statusBeforeCancellation === 'Ready' ? order.statusBeforeCancellation : 'Confirmed') : order.method === 'Cash' ? 'Confirmed' : 'AwaitingVerification';
+  const progress = ['AwaitingVerification', ...stages] as const;
+  const openAction = (setOpen: (open: boolean) => void) => { setActionError(''); setOpen(true); };
+  async function advance() {
+    if (next && await change('status', { status: next }, `Order ${statusLabel(next).toLowerCase()}.`)) setPickupConfirm(false);
+  }
+  async function reject() {
+    const reason = rejectReason.trim();
+    const updated = await change('payment-proof/reject', { reason, proofUploadedAt: order.paymentProof?.uploadedAt }, 'Screenshot rejected.', 'POST');
+    if (!updated) return;
+    setRejecting(false);
+    setRejectReason('');
+    const href = rejectionMessage(updated.paymentNote ?? reason);
+    if (href) {
+      try { window.open(href, '_blank', 'noopener,noreferrer'); } catch { /* The saved reason keeps the retry link available. */ }
+    }
+  }
+  function rejectionMessage(reason: string) {
+    if (!whatsapp) return null;
+    let uploadUrl = `https://delisoy.shop/orders/${encodeURIComponent(order.id)}#pay`;
+    try {
+      const configured = new URL(customerOrigin);
+      if (['https:', 'http:'].includes(configured.protocol)) uploadUrl = new URL(`/orders/${encodeURIComponent(order.id)}#pay`, configured.origin).href;
+    } catch { /* Keep the public customer URL if the configured origin is invalid. */ }
+    const message = `Halo ${order.name}, kami belum bisa memverifikasi bukti pembayaran QRIS untuk pesanan ${orderNumber}.\n\nAlasan: ${reason}\n\nUnggah ulang bukti di ${uploadUrl}. Jika sudah bayar, tidak perlu membayar lagi. Jika pesan sebagai tamu, buka tautan di browser yang sama dengan saat memesan.`;
+    return `${whatsapp}?text=${encodeURIComponent(message)}`;
+  }
+  const rejectLink = order.paymentNote && rejectionMessage(order.paymentNote);
   return (
-    <Modal title={order.queue ? `${order.queue} · ${order.id}` : order.id} onClose={onClose}>
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h3 className="font-editorial text-2xl">{order.name}</h3>
+    <>
+      <header className="flex flex-wrap items-start justify-between gap-4 border-b border-border pb-5">
+        <div className="min-w-0 wrap-anywhere">
+          <h1 className="font-editorial text-3xl md:text-4xl">Order {orderNumber}</h1>
+          {order.queue && <p className="mt-1 text-xs font-medium text-muted">{order.id}</p>}
           <p className="mt-2 text-xs text-muted">
             {sourceLabel(order.source)} ·{" "}
             {new Date(order.date).toLocaleString("en-GB")}
           </p>
-          <p className="mt-1 text-xs text-muted">
-            WhatsApp: {order.phone || "No phone recorded"}
-          </p>
+        </div>
+        <Badge status={order.status} />
+      </header>
+      <section aria-label="Customer" className="mt-5 flex flex-wrap items-end justify-between gap-3 rounded-xl bg-soft p-4 sm:px-5">
+        <div className="min-w-0 wrap-anywhere">
+          <h2 className="text-sm font-semibold">{order.name}</h2>
+          <p className="mt-1 text-xs text-muted">WhatsApp</p>
+          <p className="mt-1 text-xl font-semibold tabular-nums text-primary">{order.phone || 'No phone recorded'}</p>
+        </div>
           {whatsapp && (
             <a
               href={whatsapp}
@@ -998,17 +1004,18 @@ function OrderDetail({
               <MessageCircle size={16} aria-hidden="true" /> Chat on WhatsApp
             </a>
           )}
-        </div>
-        <Badge status={order.status} />
-      </div>
-      {order.status !== 'Cancelled' && <ol aria-label="Order progress" className="my-5 grid grid-cols-2 gap-2 sm:grid-cols-4">{stages.map((stage, index) => <li key={stage} aria-current={stage === order.status ? 'step' : undefined} className={`rounded-lg border px-3 py-3 text-xs ${index <= stages.indexOf(order.status as typeof stages[number]) ? 'border-sage bg-sage/15 text-primary' : 'border-border text-muted'}`}><span className="mb-2 block font-semibold">{index + 1}</span>{statusLabel(stage)}</li>)}</ol>}
-      <div className="my-5 divide-y divide-border border-y border-border">
+      </section>
+      {order.status !== 'Cancelled' && <ol aria-label="Order progress" className="my-5 grid grid-cols-2 gap-2 sm:grid-cols-5">{progress.map((stage, index) => <li key={stage} aria-current={stage === order.status ? 'step' : undefined} className={`rounded-lg border px-3 py-2.5 text-xs ${stage === order.status ? 'border-primary bg-primary font-semibold text-surface' : index < progress.indexOf(order.status as typeof progress[number]) ? 'border-sage bg-sage/15 text-primary' : 'border-border text-muted'}`}>{statusLabel(stage)}</li>)}</ol>}
+      <div className="mt-5 grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <section className={`${panel} min-w-0 p-4 xl:col-start-1 xl:row-start-1 sm:p-5`}>
+      <h2 className="font-editorial text-xl">Items and total</h2>
+      <div className="my-4 divide-y divide-border border-y border-border">
         {order.items.map((item) => (
           <div key={item.id} className="flex gap-3 py-4">
             <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-soft text-xs font-semibold">
               {item.quantity}×
             </span>
-            <div className="flex-1">
+            <div className="min-w-0 flex-1 wrap-anywhere">
               <p className="text-sm font-semibold">{item.name}</p>
               <p className="mt-1 text-xs leading-relaxed text-muted">
                 {item.summary}
@@ -1030,7 +1037,8 @@ function OrderDetail({
         {[
           ["Subtotal", total.subtotal],
           ["Packaging", total.packaging],
-          ["Tax (10%)", total.tax],
+          ["Tax", total.tax],
+          ...(order.costs?.discount ? [["Discount", -order.costs.discount]] : []),
         ].map(([label, amount]) => (
           <p key={label} className="flex justify-between">
             <span>{label}</span>
@@ -1042,7 +1050,9 @@ function OrderDetail({
         <span>Total</span>
         <span>{money(total.total)}</span>
       </p>
-      <div className="mt-5 rounded-2xl border border-border p-4">
+      </section>
+      <section className={`${panel} order-first min-w-0 p-4 xl:col-start-2 xl:row-start-1 sm:p-5`}>
+        <h2 className="mb-3 font-editorial text-xl">Payment and fulfillment</h2>
         <div className="flex items-center justify-between">
           <PaymentStatus order={order} />
         </div>
@@ -1061,7 +1071,7 @@ function OrderDetail({
         )}
         {order.payment === "Unpaid" && order.paymentNote && !order.paymentProof && (
           <p className="mt-3 rounded-lg bg-soft p-3 text-xs leading-relaxed">
-            Screenshot sent back: {order.paymentNote}. Waiting for the customer to upload again.
+              Screenshot rejected: {order.paymentNote}. Waiting for a new upload.
           </p>
         )}
         <p className="mt-3 text-xs leading-relaxed text-muted">
@@ -1071,7 +1081,7 @@ function OrderDetail({
         </p>
         {order.payment === "Unpaid" && order.status !== "Cancelled" && (
           order.paymentProof ? (
-            rejecting ? (
+             rejecting ? (
               <div className="mt-4 space-y-3">
                 <p className="text-xs font-semibold">Why can’t it be confirmed? The customer sees this.</p>
                 <div className="flex flex-wrap gap-2">
@@ -1080,14 +1090,14 @@ function OrderDetail({
                   ))}
                 </div>
                 <label className="block text-xs">
-                  <span className="sr-only">Reason</span>
+                    <span className="mb-1 block font-semibold">Reason for rejection</span>
                   <input className={input} value={rejectReason} maxLength={200} onChange={(e) => setRejectReason(e.target.value)} placeholder="Reason for the customer" />
                 </label>
                 <div className="flex flex-wrap gap-2">
-                  <button className={button} disabled={rejectBusy || rejectReason.trim().length < 2} onClick={() => void reject()}>
-                    {rejectBusy ? "Sending…" : "Send back to customer"}
+                  <button className={button} disabled={saving || rejectReason.trim().length < 2} onClick={() => void reject()}>
+                    {saving ? "Saving…" : "Send back to customer"}
                   </button>
-                  <button className={secondary} onClick={() => { setRejecting(false); setRejectError(""); }}>Back</button>
+                  <button className={secondary} disabled={saving} onClick={() => { setRejecting(false); setActionError(''); }}>Back</button>
                 </div>
               </div>
             ) : (
@@ -1095,11 +1105,11 @@ function OrderDetail({
                 <button
                   className={button}
                   disabled={saving}
-                   onClick={() => onUpdate({ payment: "Paid", method: "QRIS" }, `${order.queue ?? order.id}: QRIS verified and marked received.`)}
+                    onClick={() => void change('payment', { method: 'QRIS', proofUploadedAt: order.paymentProof?.uploadedAt }, 'QRIS verified and marked received.')}
                 >
                    <Check size={16} /> Verify payment &amp; mark received
                 </button>
-                <button className={secondary} onClick={() => setRejecting(true)}>Reject screenshot</button>
+                <button className={secondary} disabled={saving} onClick={() => openAction(setRejecting)}>Reject screenshot</button>
               </div>
             )
            ) : order.method === 'Cash' ? (
@@ -1113,13 +1123,7 @@ function OrderDetail({
                 <button
                   className={button}
                   disabled={saving}
-                  onClick={() => {
-                    onUpdate(
-                      { payment: "Paid", method },
-                      `${order.id}: payment recorded manually (${method}).`,
-                    );
-                    setPaymentConfirm(false);
-                  }}
+                  onClick={async () => { if (await change('payment', { method }, 'Cash payment recorded.')) setPaymentConfirm(false); }}
                 >
                   <Check size={16} />
                   Confirm payment
@@ -1142,8 +1146,7 @@ function OrderDetail({
             </>
            ) : <p className="mt-3 text-xs text-muted">No proof on file. Ask the customer for a screenshot or cancel if payment failed.</p>
         )}
-        {rejectError && <p role="alert" className="mt-2 text-xs text-error">{rejectError}</p>}
-      </div>
+        {rejectLink && !order.paymentProof && order.status !== 'Cancelled' && order.payment === 'Unpaid' && <p className="mt-3 text-sm">The message is ready. Send it in WhatsApp. <a href={rejectLink} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center font-semibold text-primary underline">Open WhatsApp</a></p>}
       {order.cancellationReason && (
         <p className="mt-4 text-sm text-error">
           Cancellation: {order.cancellationReason}
@@ -1155,41 +1158,43 @@ function OrderDetail({
         {next && (
           <button
             className={button}
-             disabled={saving || order.payment !== "Paid"}
-            onClick={() => next === 'Completed' ? setPickupConfirm(true) : onAdvance()}
+              disabled={saving || order.payment !== "Paid"}
+             onClick={() => next === 'Completed' ? openAction(setPickupConfirm) : void advance()}
           >
-            {saving ? 'Saving…' : next === 'Completed' ? 'Review pickup' : next === 'Preparing' ? 'Start preparing' : 'Mark ready'} <ArrowRight size={16} />
+             {saving ? 'Saving…' : next === 'Completed' ? 'Review pickup' : next === 'Preparing' ? 'Start preparing' : 'Mark ready for pickup'} <ArrowRight size={16} />
           </button>
         )}
         {!["Completed", "Cancelled"].includes(order.status) && (
-          <button disabled={saving} className={secondary} onClick={() => setCancel(!cancel)}>
+           <button disabled={saving} className={`${secondary} text-error`} onClick={() => { setReason(''); openAction(setCancel); }}>
             Cancel order
           </button>
-        )}
+         )}
+         {order.status === 'Cancelled' && <button disabled={saving} className={button} onClick={() => { setNotRefunded(false); openAction(setRestore); }}>Restore order</button>}
       </div>
       {pickupConfirm && next === 'Completed' && order.payment === 'Paid' && <section className="mt-5 rounded-xl border border-sage bg-sage/15 p-4" aria-label="Confirm pickup">
         <h3 className="text-sm font-semibold">Hand over {order.queue ?? order.id} to {order.name}</h3>
         <p className="mt-2 text-sm leading-6">Check the order number and all {order.items.reduce((sum, item) => sum + item.quantity, 0)} items before confirming. Payment recorded: {money(total.total)} · {order.method}.</p>
-        <div className="mt-4 flex flex-wrap gap-2"><button disabled={saving} className={button} onClick={onAdvance}>{saving ? 'Saving…' : 'Confirm pickup'}</button><button disabled={saving} className={secondary} onClick={() => setPickupConfirm(false)}>Back</button></div>
+         <div className="mt-4 flex flex-wrap gap-2"><button disabled={saving} className={button} onClick={() => void advance()}>{saving ? 'Saving…' : 'Confirm pickup'}</button><button disabled={saving} className={secondary} onClick={() => setPickupConfirm(false)}>Back</button></div>
       </section>}
       {next === "Completed" && order.payment !== "Paid" && (
         <p className="mt-3 text-xs text-error">
           Record payment before handing over this order.
         </p>
       )}
-      {cancel && (
-        <form
-          className="mt-5 rounded-xl border border-[#e9c9c4] p-4"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (reason.trim().length < 3) return;
-            onUpdate(
-              { status: "Cancelled", cancellationReason: reason.trim() },
-              `${order.id} cancelled: ${reason.trim()}`,
-            );
-            setCancel(false);
-          }}
-        >
+       {!cancel && !restore && actionError && <p role="alert" className="mt-3 text-sm text-error">{actionError}</p>}
+       {notice && <p role="status" className="mt-3 text-sm font-semibold text-primary">{notice}</p>}
+      </section>
+      </div>
+       {cancel && <Modal title={`Cancel order ${orderNumber}?`} busy={saving} onClose={() => setCancel(false)}>
+         <form
+           className="space-y-4"
+           onSubmit={async (e) => {
+             e.preventDefault();
+             if (reason.trim().length < 3) return;
+             if (await change('status', { status: 'Cancelled', cancellationReason: reason.trim(), expectedStatus: order.status }, 'Order cancelled.')) setCancel(false);
+           }}
+         >
+           <p className="text-sm">Cancel the order for <strong>{order.name}</strong>? The customer will see the reason.</p>
           <label className="block text-sm font-semibold">
             Reason for cancellation
             <textarea
@@ -1197,19 +1202,36 @@ function OrderDetail({
               minLength={3}
               maxLength={200}
               className={`${input} mt-2 py-3`}
-              value={reason}
+               value={reason}
+               disabled={saving}
               onChange={(e) => setReason(e.target.value)}
             />
           </label>
-          <p className="my-3 text-xs text-muted">
-            This does not refund a payment. Refunds must be handled separately.
-          </p>
-          <button disabled={saving} className={`${button} bg-error hover:bg-[#862521]`}>
-            Confirm cancellation
-          </button>
-        </form>
-      )}
-    </Modal>
+           {order.payment === 'Paid' && <p className="text-sm text-muted">
+             This does not refund a payment. Refunds must be handled separately.
+           </p>}
+           {actionError && <p role="alert" className="text-sm text-error">{actionError}</p>}
+           <div className="flex flex-wrap gap-2">
+             <button type="button" autoFocus disabled={saving} className={secondary} onClick={() => setCancel(false)}>Keep order</button>
+             <button disabled={saving || reason.trim().length < 3} className={`${button} bg-error hover:bg-[#862521]`}>{saving ? 'Cancelling…' : 'Confirm cancellation'}</button>
+           </div>
+         </form>
+       </Modal>}
+       {restore && <Modal title={`Restore order ${orderNumber}?`} busy={saving} onClose={() => setRestore(false)}>
+         <form className="space-y-4" onSubmit={async (event) => {
+           event.preventDefault();
+           if (await change('status', { action: 'restore', paymentNotRefunded: notRefunded }, 'Order restored.')) setRestore(false);
+         }}>
+           <p className="text-sm">Move the order for <strong>{order.name}</strong> back to <strong>{statusLabel(restoreTarget)}</strong>. The order number, items and total stay the same.</p>
+           {order.payment === 'Paid' && <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm"><input type="checkbox" required checked={notRefunded} disabled={saving} onChange={e => setNotRefunded(e.target.checked)} />I confirm this payment has not been refunded.</label>}
+           {actionError && <p role="alert" className="text-sm text-error">{actionError}</p>}
+           <div className="flex flex-wrap gap-2">
+             <button type="button" autoFocus disabled={saving} className={secondary} onClick={() => setRestore(false)}>Keep cancelled</button>
+             <button disabled={saving || (order.payment === 'Paid' && !notRefunded)} className={button}>{saving ? 'Restoring…' : 'Confirm restore'}</button>
+           </div>
+         </form>
+       </Modal>}
+    </>
   );
 }
 

@@ -31,6 +31,7 @@ export const orderSchema = z.object({
   items: z.array(lineSchema).min(1),
   note: z.string(),
   cancellationReason: z.string().optional(),
+  statusBeforeCancellation: z.enum(['AwaitingVerification', 'Confirmed', 'Preparing', 'Ready']).optional(),
   requestKey: z.uuid().optional(),
   costs: z.object({subtotal:z.number(),discount:z.number(),packaging:z.number(),tax:z.number(),delivery:z.number(),total:z.number()}).optional(),
 });
