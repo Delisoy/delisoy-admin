@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { catalogProductSchema, newProduct, seedCatalog } from '../src/lib/catalog.ts';
 import { advanceOrders, eligibleStage, filterOrders, matchesView, orderListHref, pageSize, parsePage, readOrderFilters, sortOrders } from '../src/lib/orders.ts';
 import { seedWorkspace } from '../src/lib/workspace.ts';
+import { analyticsWindow, csvText, readAnalyticsFilters, summarizeAnalytics } from '../src/lib/analytics.ts';
 
 for (const product of seedCatalog()) catalogProductSchema.parse(product);
 const draft = newProduct();
@@ -47,3 +48,41 @@ assert.deepEqual(patched, [['A00', 'Preparing'], ['A02', 'Preparing'], ['A03', '
 assert.deepEqual(batch.updated.map(order => order.id), ['A00', 'A03']);
 assert.deepEqual(batch.issues.map(issue => issue.order), ['A01', 'A02']);
 console.log('Orders checks passed: stable filtering and paging, selection eligibility, partial success, and concurrent status conflicts.');
+
+const analyticsCatalog = [{ ...product, customization: { ...product.customization, toppings: [
+  { ...option('qq-ball', 4000), name: 'QQ Ball' }, { ...option('extra-peanut', 5000), name: 'Tangyuan Peanut' },
+  { ...option('jasmine-tea-jelly'), name: 'Jasmine Tea Jelly' }, { ...option('grass-jelly'), name: 'Grass Jelly' },
+] } }];
+const now = new Date('2026-11-21T16:59:00Z');
+const today = { ...readAnalyticsFilters(new URLSearchParams('range=today')) };
+const window = analyticsWindow(today, now)!;
+assert.equal(window.start, Date.parse('2026-11-20T17:00:00Z'));
+assert.equal(window.end, Date.parse('2026-11-21T17:00:00Z'));
+assert.equal(analyticsWindow({ ...today, range: 'week' }, now)?.start, Date.parse('2026-11-14T17:00:00Z'));
+assert.equal(analyticsWindow({ ...today, range: 'month' }, now)?.start, Date.parse('2026-10-22T17:00:00Z'));
+assert.equal(analyticsWindow({ ...today, range: 'custom', from: '2026-02-30', to: '2026-03-06' }), null);
+assert.equal(analyticsWindow({ ...today, range: 'custom', from: '2026-11-21', to: '2026-11-21' })?.end, window.end);
+const first = { ...paid, id: 'test-order', status: 'Confirmed' as const, source: 'Preorder' as const, date: '2026-11-20T17:00:00Z',
+  items: [
+    { ...paid.items[0], id: 'a', productId: product.id, name: product.name, price: 34000, quantity: 2, selection: { toppings: ['qq-ball', 'qq-ball', 'extra-peanut', 'grass-jelly'], brothId: 'soy-milk', temperature: 'Warm', fillings: [{ id: 'peanut', quantity: 2 }, { id: 'black-sesame', quantity: 1 }] } },
+    { ...paid.items[0], id: 'b', productId: product.id, name: product.name, price: 29000, quantity: 1, selection: { toppings: ['qq-ball', 'jasmine-tea-jelly'] } },
+  ], costs: { subtotal: 97000, discount: 2000, packaging: 1000, delivery: 0, tax: 0, total: 96000 },
+};
+const excluded = [
+  { ...first, id: 'cancelled', status: 'Cancelled' as const },
+  { ...first, id: 'unpaid', payment: 'Unpaid' as const },
+  { ...first, id: 'proof', payment: 'Unpaid' as const, status: 'AwaitingVerification' as const, paymentProof: { uploadedAt: first.date } },
+  { ...first, id: 'midnight', date: '2026-11-21T17:00:00Z' },
+];
+for (const [status, remaining, ready, fulfilled] of [['Confirmed', 3, 0, 0], ['Preparing', 3, 0, 0], ['Ready', 0, 3, 0], ['Completed', 0, 0, 3]] as const) {
+  const report = summarizeAnalytics([{ ...first, status }, first, ...excluded], analyticsCatalog, 'All', window);
+  assert.deepEqual(report.summary, { orders: 1, productUnits: 3, addonUnits: 8, revenue: 96000, needsPrep: remaining ? 1 : 0, ready: ready ? 1 : 0, fulfilled: fulfilled ? 1 : 0, unpaid: 1, proof: 1, missingSelections: 0 });
+  const row = report.products[0];
+  assert.deepEqual([row.remaining, row.ready, row.fulfilled, row.orderCount, row.revenue], [remaining, ready, fulfilled, 1, 97000]);
+  assert.deepEqual(report.addons.map(row => [row.name, row.orderCount, row.total, row.remaining]), [['QQ Ball', 1, 3, remaining], ['Tangyuan Peanut', 1, 2, remaining ? 2 : 0], ['Grass Jelly', 1, 2, remaining ? 2 : 0], ['Jasmine Tea Jelly', 1, 1, remaining ? 1 : 0]]);
+  assert.equal([...row.breakdown.values()].find(part => part.kind === 'Included filling' && part.name === 'peanut')?.total, 4);
+}
+assert.equal(summarizeAnalytics([first], analyticsCatalog, 'Cashier', window).summary.orders, 0);
+assert.equal(summarizeAnalytics([], analyticsCatalog, 'All', window).products.length, 0);
+assert.equal(csvText([[' =1', 'a"b', -1]]), '"\' =1","a""b","-1"');
+console.log('Analytics checks passed: WIB dates, quantity/variant math, revenue, payment exclusions, exclusive status buckets, source and CSV.');

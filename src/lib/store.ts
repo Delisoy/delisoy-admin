@@ -20,9 +20,9 @@ async function load():Promise<Workspace> {
   const [orders,products,event,audit]=await Promise.all([all<ServerOrder>('/admin/orders'),all<Record<string,unknown>>('/admin/products'),api<Workspace['event']>('/event'),api<Workspace['audit']>('/admin/audit')]);
   return workspaceSchema.parse({version:1,event,audit,unavailable:products.filter(p=>p.available===false).map(p=>p.id),catalog:products.map(p=>catalogProductSchema.parse({...p,sugarLevels:p.sugarLevels??((p.customization as {temperature?:string}).temperature?[0,25,50,75,100]:[]),defaultSugar:p.defaultSugar??((p.customization as {temperature?:string}).temperature?50:null),iceLevels:p.iceLevels??[],defaultIce:p.defaultIce??null,maxToppings:p.maxToppings??(p.customization as {toppings:unknown[]}).toppings.length})),orders:orders.map(toOrder)});
 }
-export function useWorkspace() {
+export function useWorkspace({ poll = true }: { poll?: boolean } = {}) {
   const client=useQueryClient();
-  const query=useQuery({queryKey:['workspace'],queryFn:load,refetchInterval:10000});
+  const query=useQuery({queryKey:['workspace'],queryFn:load,refetchInterval:poll ? 10000 : false});
   const workspace=query.data??seedWorkspace();
   async function saveEventDetails(details: { name: string; location: string; date: string; start: string; end: string; deadline: string }) {
     const { name, location, date, pickup, deadline } = await api<Workspace['event']>('/admin/event/details', 'PATCH', details);
@@ -79,5 +79,5 @@ export function useWorkspace() {
       }
     } finally { await client.invalidateQueries({queryKey:['workspace']}); }
   }
-  return {workspace,ready:query.data !== undefined,storageError:query.error?.message??'',retryWorkspace:query.refetch,save,saveProduct,saveEventDetails,saveSalesSettings,setAvailability,createWalkIn};
+  return {workspace,ready:query.data !== undefined,storageError:query.error?.message??'',retryWorkspace:query.refetch,updatedAt:query.dataUpdatedAt,refreshing:query.isFetching,save,saveProduct,saveEventDetails,saveSalesSettings,setAvailability,createWalkIn};
 }

@@ -7,6 +7,7 @@ import {
   ArrowDownToLine,
   ArrowRight,
   ArrowUpRight,
+  ChartNoAxesColumnIncreasing,
   CalendarDays,
   Check,
   CheckCheck,
@@ -41,6 +42,7 @@ import type { Product } from "@/types/shop";
 import { fetchOrder, useWorkspace } from "@/lib/store";
 import { paymentState } from '@/lib/orders';
 import { Orders, OrdersLoading } from './orders';
+import { Analytics } from './analytics';
 import { Modal } from './modal';
 import orderStyles from './orders.module.css';
 import posStyles from './pos.module.css';
@@ -70,6 +72,7 @@ const navigation = [
   { href: "/", id: "overview", label: "Overview", icon: LayoutDashboard },
   { href: "/orders", id: "orders", label: "Orders", icon: ClipboardList },
   { href: "/pos", id: "pos", label: "Point of sale", icon: ShoppingBasket },
+  { href: "/analytics", id: "analytics", label: "Sales & Preparation Analytics", icon: ChartNoAxesColumnIncreasing },
   { href: "/products", id: "products", label: "Products", icon: Coffee },
   { href: "/event", id: "event", label: "Event", icon: CalendarDays },
   { href: "/sales", id: "sales", label: "Sales settings", icon: Settings2 },
@@ -122,8 +125,10 @@ function Empty({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 'https://delisoy.shop' }: { screen: string; orderId?: string; backHref?: string; customerOrigin?: string }) {
-  const { workspace, ready, storageError, retryWorkspace } = useWorkspace();
+  const isAnalytics = screen === 'analytics';
+  const { workspace, ready, storageError, retryWorkspace, updatedAt, refreshing } = useWorkspace({ poll: !isAnalytics });
   const ordersPage = screen === 'orders' && !orderId;
+  const documentScroll = ordersPage || isAnalytics;
   const [mobileNav, setMobileNav] = useState(false);
   const [notice, setNotice] = useState("");
   const sidebar = useRef<HTMLElement>(null);
@@ -203,10 +208,10 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
   const title = navigation.find((n) => n.id === screen)?.label ?? "Overview";
   const isPOS = screen === 'pos';
   return (
-    <div className={ordersPage ? 'min-h-dvh bg-[#f8f5ee]' : 'fixed inset-0 h-dvh overflow-hidden'}>
+    <div className={documentScroll ? 'min-h-dvh bg-[#f8f5ee]' : 'fixed inset-0 h-dvh overflow-hidden'}>
       <a
         href="#main"
-        className="fixed left-4 top-4 z-50 -translate-y-24 rounded-full bg-primary px-5 py-3 text-surface focus:translate-y-0"
+        className="fixed left-4 top-4 z-50 -translate-y-24 rounded-full bg-primary px-5 py-3 text-surface focus:translate-y-0 print:hidden"
       >
         Skip to content
       </a>
@@ -222,7 +227,7 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
         ref={sidebar}
         id="workspace-navigation"
         aria-label="Staff workspace"
-        className={`fixed inset-y-0 left-0 z-40 flex h-dvh w-[248px] flex-col overflow-hidden border-r border-border bg-cream p-5 transition-transform duration-normal motion-reduce:transition-none lg:visible lg:translate-x-0 ${mobileNav ? "visible translate-x-0" : "invisible -translate-x-full"}`}
+        className={`fixed inset-y-0 left-0 z-40 flex h-dvh w-[248px] flex-col overflow-hidden border-r border-border bg-cream p-5 transition-transform duration-normal motion-reduce:transition-none lg:visible lg:translate-x-0 print:hidden ${mobileNav ? "visible translate-x-0" : "invisible -translate-x-full"}`}
       >
         <div className="shrink-0">
         <button type="button" aria-label="Close navigation" onClick={() => setMobileNav(false)} className="ml-auto flex size-11 items-center justify-center rounded-full hover:bg-soft focus-visible:outline-2 focus-visible:outline-ring lg:hidden"><X size={20} /></button>
@@ -246,7 +251,7 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-5">
         <nav aria-label="Main navigation" className="space-y-4">
-          {[navigation.slice(0, 3), navigation.slice(3)].map((group, i) => (
+          {[navigation.slice(0, 4), navigation.slice(4)].map((group, i) => (
             <div key={group[0].id} className={i ? 'space-y-0.5 border-t border-border pt-3' : 'space-y-0.5'}>
               <p className="mb-1 px-3 text-xs font-semibold text-muted">{i ? 'Manage booth' : 'Operations'}</p>
               {group.map((n) => (
@@ -257,8 +262,8 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
               onClick={() => setMobileNav(false)}
               className={`flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm transition-colors duration-fast motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${n.id === screen ? "bg-primary font-semibold text-surface" : "text-muted hover:bg-soft hover:text-primary"}`}
             >
-              <n.icon size={18} strokeWidth={1.7} aria-hidden="true" />
-              {n.label}
+              <n.icon size={18} strokeWidth={1.7} aria-hidden="true" className="shrink-0" />
+              <span>{n.label}</span>
               {n.id === "orders" && ready && (
                 <span
                   className={`ml-auto rounded-md px-2 py-0.5 text-[11px] ${screen === "orders" ? "bg-white/15" : "bg-[#e9e7dc] text-primary"}`}
@@ -274,8 +279,8 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
         </div>
         <div className="shrink-0 pt-2"><SidebarAccount /></div>
       </aside>
-      <div inert={mobileNav || undefined} className={`min-w-0 lg:pl-[248px] ${ordersPage ? '' : 'flex h-full flex-col'}`}>
-        <header className={`flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-surface px-5 md:px-8 xl:px-10 ${ordersPage ? 'min-h-14 py-1.5 lg:hidden' : 'min-h-[76px] py-3'}`}>
+      <div inert={mobileNav || undefined} className={`min-w-0 lg:pl-[248px] print:pl-0 ${documentScroll ? '' : 'flex h-full flex-col'}`}>
+        <header className={`flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-surface px-5 md:px-8 xl:px-10 print:hidden ${ordersPage ? 'min-h-14 py-1.5 lg:hidden' : 'min-h-[76px] py-3'}`}>
           <div className="flex min-w-0 items-center gap-3">
             <button
               onClick={() => setMobileNav(true)}
@@ -292,15 +297,15 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
               <span aria-current="page" className="truncate font-semibold">{title}</span>
              </nav>}
           </div>
-          <div className="flex items-center gap-3">
+          {(!isAnalytics || ready) && <div className="flex items-center gap-3">
             <span className={`inline-flex items-center gap-2 whitespace-nowrap rounded-full px-3 py-2 text-xs font-semibold ${["Preorder_Open", "Bazar_Open"].includes(workspace.event.period) ? "bg-sage/25 text-primary" : "bg-soft text-muted"}`}>
               <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
               {periodLabels[workspace.event.period]}
             </span>
-          </div>
+          </div>}
         </header>
-         <div className={ordersPage ? undefined : 'min-h-0 flex-1 overflow-y-auto overscroll-contain'} id="workspace-content">
-         {!ordersPage && !isPOS && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-gold/10 px-5 py-2.5 text-xs text-muted md:px-8 xl:px-10">
+         <div className={documentScroll ? undefined : 'min-h-0 flex-1 overflow-y-auto overscroll-contain'} id="workspace-content">
+         {!documentScroll && !isPOS && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-gold/10 px-5 py-2.5 text-xs text-muted md:px-8 xl:px-10">
           <span>
             <strong>Bazaar workspace</strong>
             <span className="mx-2 opacity-40">/</span>Check the merchant app before recording a QRIS payment
@@ -309,7 +314,7 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
             {ready?'Workspace loaded':'Workspace loading or unavailable'}
           </span>
          </div>}
-        {storageError && !ordersPage && (!isPOS || !ready) && (
+        {storageError && !documentScroll && (!isPOS || !ready) && (
           <div
             role="alert"
             className="bg-[#fbe8e5] px-6 py-3 text-sm text-error"
@@ -321,9 +326,9 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
         <main
           id="main"
           tabIndex={-1}
-            className={`mx-auto w-full max-w-[1680px] outline-none ${ordersPage || isPOS ? 'px-3 py-4 sm:px-6 lg:px-8 lg:py-5 xl:px-10' : 'px-5 py-7 md:px-8 xl:px-10 xl:py-9'}`}
+            className={`mx-auto w-full max-w-[1680px] outline-none print:p-0 ${documentScroll || isPOS ? 'px-3 py-4 sm:px-6 lg:px-8 lg:py-5 xl:px-10' : 'px-5 py-7 md:px-8 xl:px-10 xl:py-9'}`}
          >
-           {ordersPage ? <>
+           {isAnalytics ? <Suspense fallback={<p role="status">Loading analytics…</p>}><Analytics workspace={workspace} ready={ready} error={storageError} updatedAt={updatedAt} refreshing={refreshing} refresh={() => void retryWorkspace()} /></Suspense> : ordersPage ? <>
              <div className="mb-3.5 flex items-center justify-between gap-3">
                <div className="min-w-0">
                  <h1 className="font-editorial text-[32px] leading-tight text-primary lg:text-[38px]">Orders</h1>
@@ -402,7 +407,7 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
                {screen === "products" && <Products />}
              </>
            )}</>}
-          {!ordersPage && !isPOS && <footer className="mt-10 flex flex-wrap justify-between gap-2 border-t border-border pt-5 text-[11px] text-muted">
+          {!documentScroll && !isPOS && <footer className="mt-10 flex flex-wrap justify-between gap-2 border-t border-border pt-5 text-[11px] text-muted">
             <span>
               Delisoy staff workspace <span className="mx-2">·</span> Made for a
               smoother bazaar
