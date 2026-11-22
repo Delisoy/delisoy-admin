@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { CatalogProduct } from './catalog.ts';
+import { tangyuanId, type CatalogProduct } from './catalog.ts';
 import { costs, type Order } from './workspace.ts';
 
 export const presets = { all: 'All dates', today: 'Today', week: 'Last 7 days', month: 'Last 30 days', custom: 'Custom range' } as const;
@@ -70,6 +70,7 @@ export function summarizeAnalytics(orders: readonly Order[], catalog: readonly C
   const components = new Map<string, ComponentRow>();
   const seen = new Set<string>();
   const summary = { orders: 0, productUnits: 0, addonUnits: 0, revenue: 0, needsPrep: 0, ready: 0, fulfilled: 0, unpaid: 0, proof: 0, missingSelections: 0 };
+  let tangyuanMissing = 0;
 
   for (const order of orders) {
     const date = Date.parse(order.date);
@@ -103,6 +104,12 @@ export function summarizeAnalytics(orders: readonly Order[], catalog: readonly C
       row.revenue += line.price * line.quantity;
       summary.productUnits += line.quantity;
       const selection = selectionSchema.safeParse(line.selection);
+      const savedFillings = selection.data?.fillings;
+      const incompleteFillings = line.productId === tangyuanId && (
+        !savedFillings || new Set(savedFillings.map(({ id }) => id)).size !== savedFillings.length ||
+        savedFillings.reduce((sum, entry) => sum + entry.quantity, 0) !== 3
+      );
+      if (incompleteFillings) tangyuanMissing += line.quantity;
       if (!selection.success || (!selection.data.toppings && !selection.data.fillings)) {
         summary.missingSelections++;
         if (!selection.success) continue;
@@ -129,14 +136,15 @@ export function summarizeAnalytics(orders: readonly Order[], catalog: readonly C
         summary.addonUnits += line.quantity;
       }
       const fillingQuantities = new Map<string, number>();
-      for (const { id, quantity } of fillings ?? []) fillingQuantities.set(id, (fillingQuantities.get(id) ?? 0) + quantity);
+      for (const { id, quantity } of incompleteFillings ? [] : (fillings ?? [])) fillingQuantities.set(id, (fillingQuantities.get(id) ?? 0) + quantity);
       for (const [id, quantity] of fillingQuantities) record('Included filling', id, options?.includedFillings?.choices.find(choice => choice.id === id)?.name ?? id, quantity * line.quantity, 'pieces');
       if (baseId) record('Base', baseId, options?.bases.find(choice => choice.id === baseId)?.name ?? baseId, line.quantity, 'selections');
       if (brothId) record('Broth', `${brothId}:${temperature ?? ''}`, [options?.broths?.find(choice => choice.id === brothId)?.name ?? brothId, temperature].filter(Boolean).join(' · '), line.quantity, 'selections');
     }
     for (const row of counted) row.orderCount++;
   }
-  return { summary, products: [...products.values()], addons: [...components.values()].filter(row => row.kind === 'Add-on') };
+  const tangyuanFillings = [...(products.get(tangyuanId)?.breakdown.values() ?? [])].filter(row => row.kind === 'Included filling');
+  return { summary, products: [...products.values()], addons: [...components.values()].filter(row => row.kind === 'Add-on'), tangyuanFillings, tangyuanMissing };
 }
 
 export function csvText(rows: (string | number)[][]) {

@@ -14,6 +14,24 @@ const unique = <T>(values: T[]) => new Set(values).size === values.length;
 const choices = z.array(choice).max(100).refine((rows) => unique(rows.map(({ id }) => id)), 'Option IDs must be unique.');
 export type CatalogChoice = z.infer<typeof choice>;
 export const productCategories = ["Soy Drinks", "Soy Desserts", "Soy Milk", "Soy Tea", "Soy Pudding", "Tang Yuan", "Toppings"] as const;
+export const tangyuanId = 'tang-yuan-soy-bowl';
+export const tangyuanFillingIds: readonly string[] = ['black-sesame', 'peanut', 'red-bean'];
+
+export function fixedTangyuanFillings(product?: CatalogProduct) {
+  return product?.customization.includedFillings?.mode === 'fixed'
+    ? tangyuanFillingIds.map(id => ({ id, quantity: 1 }))
+    : undefined;
+}
+
+export function needsFillingReview(product: CatalogProduct | undefined, fillings?: { id: string; quantity: number }[]) {
+  const fixed = fixedTangyuanFillings(product);
+  return !!fixed && (fillings?.length !== fixed.length || !fixed.every(({ id }) => fillings.some(entry => entry.id === id && entry.quantity === 1)));
+}
+
+export function describeFixedFillings(product: CatalogProduct) {
+  const choices = product.customization.includedFillings?.choices;
+  return tangyuanFillingIds.map(id => `1 ${choices?.find(choice => choice.id === id)?.name ?? id}`).join(', ');
+}
 export const catalogProductSchema = z
   .object({
     id: z.string().min(1),
@@ -54,7 +72,7 @@ export const catalogProductSchema = z
       toppings: choices.refine((rows) => unique(rows.map(({ name }) => name.trim().toLowerCase())), 'Add-on names must be unique.'),
       broths: choices.optional(),
       defaultBrothId: z.string().optional(),
-      includedFillings: z.object({ label: z.string().trim().min(1).max(80), requiredTotal: z.number().int().min(1).max(20), choices: choices.refine((rows) => rows.length >= 1 && rows.length <= 20, 'Add between 1 and 20 fillings.') }).optional(),
+      includedFillings: z.object({ label: z.string().trim().min(1).max(80), requiredTotal: z.number().int().min(1).max(20), choices: choices.refine((rows) => rows.length >= 1 && rows.length <= 20, 'Add between 1 and 20 fillings.'), mode: z.enum(['custom', 'fixed']).optional() }).optional(),
     }),
   })
   .superRefine((p, ctx) => {
@@ -96,7 +114,10 @@ export const catalogProductSchema = z
     const { broths, defaultBrothId, includedFillings } = p.customization;
     if (defaultBrothId && !broths?.some(({ id }) => id === defaultBrothId)) fail('customization', 'Choose an allowed default broth.');
     if ([...(broths ?? []), ...(includedFillings?.choices ?? [])].some(({ price }) => price !== 0)) fail('customization', 'Included options must be free.');
-    if (p.id === 'tang-yuan-soy-bowl' && p.category === 'Soy Desserts' && includedFillings?.requiredTotal !== 3) fail('customization', 'Tangyuan Bowl must include exactly 3 pieces.');
+    if (p.id === tangyuanId) {
+      if (includedFillings?.requiredTotal !== 3) fail('customization', 'Tangyuan Bowl must include exactly 3 pieces.');
+      else if (!tangyuanFillingIds.every(id => includedFillings.choices.some(choice => choice.id === id))) fail('customization', 'Keep Black Sesame, Peanut, and Red Bean for the fixed Tangyuan mix.');
+    } else if (includedFillings?.mode === 'fixed') fail('customization', 'The fixed mix is only available for Tangyuan Bowl.');
   });
 export type CatalogProduct = z.infer<typeof catalogProductSchema>;
 export function newProduct(): CatalogProduct {
@@ -130,6 +151,10 @@ export function seedCatalog(): CatalogProduct[] {
     ...p,
     customization: {
       ...p.customization,
+      ...(p.id === tangyuanId && { includedFillings: {
+        label: 'Choose Tangyuan Fillings', requiredTotal: 3, mode: 'fixed' as const,
+        choices: [['black-sesame', 'Black Sesame'], ['peanut', 'Peanut'], ['red-bean', 'Red Bean']].map(([id, name]) => ({ id, name, description: '', price: 0 })),
+      } }),
       defaultBase: p.customization.bases.length
         ? (p.customization.defaultBase ?? p.customization.bases[0].id)
         : undefined,

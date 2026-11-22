@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { catalogProductSchema, newProduct, seedCatalog } from '../src/lib/catalog.ts';
+import { catalogProductSchema, fixedTangyuanFillings, needsFillingReview, newProduct, seedCatalog } from '../src/lib/catalog.ts';
 import { advanceOrders, eligibleStage, filterOrders, matchesView, orderListHref, pageSize, parsePage, readOrderFilters, sortOrders } from '../src/lib/orders.ts';
 import { seedWorkspace } from '../src/lib/workspace.ts';
 import { analyticsWindow, csvText, readAnalyticsFilters, summarizeAnalytics } from '../src/lib/analytics.ts';
@@ -22,6 +22,13 @@ assert.deepEqual(catalogProductSchema.parse(product).customization, product.cust
 assert(!catalogProductSchema.safeParse({ ...product, customization: { ...product.customization, defaultBrothId: 'missing' } }).success);
 assert(!catalogProductSchema.safeParse({ ...product, customization: { ...product.customization, broths: [option('soy-milk', 1000)] } }).success);
 assert(!catalogProductSchema.safeParse({ ...product, customization: { ...product.customization, includedFillings: { ...product.customization.includedFillings, requiredTotal: 4 } } }).success);
+const fixedBowl = catalogProductSchema.parse({ ...product, customization: { ...product.customization, includedFillings: { ...product.customization.includedFillings, mode: 'fixed' } } });
+const fixedMix = fixedTangyuanFillings(fixedBowl)!;
+assert.deepEqual(fixedMix.map(({ id, quantity }) => [id, quantity]), [['black-sesame', 1], ['peanut', 1], ['red-bean', 1]]);
+assert.equal(needsFillingReview(fixedBowl, [{ id: 'black-sesame', quantity: 3 }]), true);
+assert.equal(needsFillingReview(fixedBowl, [...fixedMix].reverse()), false);
+assert(!catalogProductSchema.safeParse({ ...fixedBowl, id: 'other-product' }).success);
+assert(!catalogProductSchema.safeParse({ ...fixedBowl, customization: { ...fixedBowl.customization, includedFillings: { ...fixedBowl.customization.includedFillings, choices: [option('black-sesame')] } } }).success);
 console.log('Catalog form checks passed: empty draft, per-product options, image reference, free broth, and three included pieces.');
 
 const seed = seedWorkspace().orders[0];
@@ -84,5 +91,27 @@ for (const [status, remaining, ready, fulfilled] of [['Confirmed', 3, 0, 0], ['P
 }
 assert.equal(summarizeAnalytics([first], analyticsCatalog, 'Cashier', window).summary.orders, 0);
 assert.equal(summarizeAnalytics([], analyticsCatalog, 'All', window).products.length, 0);
+
+const customMix = { ...first.items[0], selection: { fillings: [{ id: 'red-bean', quantity: 3 }], toppings: ['extra-peanut'] } };
+const fixedMixLine = { ...first.items[0], selection: { fillings: fixedMix } };
+const bowls = [
+  { ...first, items: [customMix, customMix, { ...customMix, id: 'other-product', productId: 'other-bowl' }] },
+  { ...first, id: 'ready-fixed', status: 'Ready' as const, source: 'Cashier' as const, items: [fixedMixLine] },
+  { ...first, id: 'picked-up-fixed', status: 'Completed' as const, items: [fixedMixLine] },
+  { ...first, id: 'unrecorded', items: [
+    { ...first.items[0], selection: undefined },
+    { ...first.items[1], selection: { fillings: [{ id: 'red-bean', quantity: 1 }] } },
+    { ...first.items[1], id: 'duplicate-filling', selection: { fillings: [{ id: 'red-bean', quantity: 2 }, { id: 'red-bean', quantity: 1 }] } },
+  ] },
+  ...excluded.map(order => ({ ...order, items: [customMix] })),
+];
+const fillingCounts = (report: ReturnType<typeof summarizeAnalytics>) => report.tangyuanFillings.map(row => [row.name, row.total, row.remaining]).sort();
+const bowlReport = summarizeAnalytics(bowls, [fixedBowl], 'All', window);
+assert.deepEqual(fillingCounts(bowlReport), [['black-sesame', 4, 0], ['peanut', 4, 0], ['red-bean', 10, 6]]);
+assert.equal(bowlReport.tangyuanMissing, 4);
+const cashierBowls = summarizeAnalytics(bowls, [fixedBowl], 'Cashier', window);
+assert.deepEqual(fillingCounts(cashierBowls), [['black-sesame', 2, 0], ['peanut', 2, 0], ['red-bean', 2, 0]]);
+assert.equal(cashierBowls.tangyuanMissing, 0);
+
 assert.equal(csvText([[' =1', 'a"b', -1]]), '"\' =1","a""b","-1"');
 console.log('Analytics checks passed: WIB dates, quantity/variant math, revenue, payment exclusions, exclusive status buckets, source and CSV.');

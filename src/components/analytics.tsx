@@ -22,6 +22,7 @@ type Row = DemandRow & { revenue?: number; unit?: string; breakdown?: Map<string
 type Column = { key: SortKey; label: string };
 const salesColumns: Column[] = [{ key: 'orderCount', label: 'Orders' }, { key: 'total', label: 'Units ordered' }, { key: 'revenue', label: 'Line revenue' }];
 const addonColumns: Column[] = [{ key: 'orderCount', label: 'Orders' }, { key: 'total', label: 'Portions ordered' }, { key: 'revenue', label: 'Add-on revenue' }];
+const fillingColumns: Column[] = [{ key: 'total', label: 'Total ordered' }, { key: 'remaining', label: 'Still to prepare' }];
 
 function display(row: Row, key: SortKey) {
   if (key === 'name') return row.name;
@@ -86,7 +87,7 @@ const dateLabel = (filters: AnalyticsFilters) => filters.range === 'custom' ? `$
 const sourceName = (source: AnalyticsFilters['source']) => source === 'All' ? 'All sources' : sourceLabel(source);
 
 type WorkspaceProps = { workspace: Workspace; ready: boolean; error: string; updatedAt: number; refreshing: boolean; refresh: () => void };
-const views = [['sales', 'Sales Analytics'], ['prep', 'Preparation Planner'], ['finance', 'Financial Analytics']] as const;
+const views = [['sales', 'Sales Analytics'], ['prep', 'Preparation Planner'], ['tangyuan', 'Tangyuan Fillings'], ['finance', 'Financial Analytics']] as const;
 
 export function Analytics(props: WorkspaceProps) {
   const params = useSearchParams();
@@ -96,6 +97,7 @@ export function Analytics(props: WorkspaceProps) {
       {views.map(([id, label]) => {
         const next = new URLSearchParams(params.toString());
         next.set('view', id);
+        if (view !== id && (view === 'tangyuan' || id === 'tangyuan')) next.delete('q');
         return <Link href={`/analytics?${next}`} scroll={false} aria-current={view === id ? 'page' : undefined} key={id}>{label}</Link>;
       })}
     </nav>
@@ -103,7 +105,7 @@ export function Analytics(props: WorkspaceProps) {
   </>;
 }
 
-function OperationalAnalytics({ workspace, ready, error, updatedAt, refreshing, refresh, view }: WorkspaceProps & { view: 'prep' | 'sales' }) {
+function OperationalAnalytics({ workspace, ready, error, updatedAt, refreshing, refresh, view }: WorkspaceProps & { view: 'prep' | 'sales' | 'tangyuan' }) {
   const params = useSearchParams();
   const filters = useMemo(() => readAnalyticsFilters(new URLSearchParams(params.toString())), [params]);
   const { range, from, to, source } = filters;
@@ -123,6 +125,8 @@ function OperationalAnalytics({ workspace, ready, error, updatedAt, refreshing, 
   const matches = ({ name, id }: Row) => `${name} ${id}`.toLowerCase().includes(query);
   const products = report?.products.filter(row => matches(row) || [...row.breakdown.values()].some(matches)) ?? [];
   const addons = report?.addons.filter(matches) ?? [];
+  const isTangyuan = view === 'tangyuan';
+  const fillings = report?.tangyuanFillings.filter(matches) ?? [];
   const chart = products.toSorted(byDemand).slice(0, 5);
   const summary = report?.summary;
   const labels = summary ? [
@@ -132,10 +136,15 @@ function OperationalAnalytics({ workspace, ready, error, updatedAt, refreshing, 
   const stamp = updatedAt ? `${timestamp.format(updatedAt)} WIB` : '';
 
   function exportReport() {
-    if (!summary || error || refreshing) return;
+    if (!report || !summary || error || refreshing) return;
     const prep = prepColumns.map(col => col.label);
     const stageValues = (row: Row) => prepColumns.map(col => row[col.key]);
-    const rows: (string | number)[][] = [
+    const rows: (string | number)[][] = isTangyuan ? [
+      ['Tangyuan Fillings'], ['Order dates (WIB)', dateLabel(filters)], ['Order source', sourceName(filters.source)], ['Filling search', filters.q], ['Last updated', stamp], [],
+      ['Bowls excluded: missing or incomplete fillings', report.tangyuanMissing], [],
+      ['Filling', 'Unit', 'Total ordered', 'Still to prepare'],
+      ...fillings.toSorted(byPrep).map(row => [row.name, row.unit, row.total, row.remaining]),
+    ] : [
       ['Delisoy Sales & Preparation Analytics'], ['Order dates (WIB)', dateLabel(filters)], ['Order source', sourceName(filters.source)], ['Table search', filters.q], ['Last updated', stamp], [],
       ['Summary metric', 'Value'], ['Total orders', summary.orders], ['Product units ordered', summary.productUnits], ['Add-on portions ordered', summary.addonUnits], ['Total sales revenue (IDR)', summary.revenue], ['Orders awaiting preparation', summary.needsPrep], ['Ready for pickup orders', summary.ready], ['Picked up orders', summary.fulfilled], ['Unpaid orders', summary.unpaid], ['Orders awaiting payment verification', summary.proof], ['Lines with missing customization selections', summary.missingSelections], [],
       ['Product demand', 'Distinct orders', 'Units ordered', 'Line revenue incl. add-ons before order-level adjustments (IDR)'],
@@ -150,7 +159,7 @@ function OperationalAnalytics({ workspace, ready, error, updatedAt, refreshing, 
     const url = URL.createObjectURL(new Blob(['\uFEFF', csvText(rows)], { type: 'text/csv;charset=utf-8;' }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'delisoy-analytics.csv';
+    link.download = isTangyuan ? 'delisoy-tangyuan-fillings.csv' : 'delisoy-analytics.csv';
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     setNotice('Analytics CSV exported.');
@@ -159,8 +168,8 @@ function OperationalAnalytics({ workspace, ready, error, updatedAt, refreshing, 
   return <div className={styles.report}>
     <header className={styles.header}>
       <div>
-        <h1>Sales &amp; Preparation Analytics</h1>
-        <p>See what to make next, what’s ready for pickup, and what sold.</p>
+        <h1>{isTangyuan ? 'Tangyuan Fillings' : 'Sales & Preparation Analytics'}</h1>
+        <p>{isTangyuan ? 'Count the fillings included in Tangyuan Bowl orders. Paid add-ons are not included.' : 'See what to make next, what’s ready for pickup, and what sold.'}</p>
       </div>
       <div className={`${styles.actions} ${styles.screenOnly}`}>
         <button type="button" onClick={() => { setNotice(''); refresh(); }} disabled={refreshing}><RefreshCw size={16} aria-hidden="true" /> {refreshing ? 'Refreshing…' : 'Refresh'}</button>
@@ -176,19 +185,29 @@ function OperationalAnalytics({ workspace, ready, error, updatedAt, refreshing, 
         <label>End date<input type="date" value={filters.to} min={filters.from || undefined} onChange={e => change('to', e.target.value)} /></label>
       </>}
       <label>Order source<select value={filters.source} onChange={e => change('source', e.target.value)}>{sources.map(source => <option key={source} value={source}>{sourceName(source)}</option>)}</select></label>
-      <label className={styles.search}>Search tables<input type="search" value={filters.q} maxLength={120} placeholder="Search products or toppings…" onChange={e => change('q', e.target.value)} /></label>
+      <label className={styles.search}>{isTangyuan ? 'Search fillings' : 'Search tables'}<input type="search" value={filters.q} maxLength={120} placeholder={isTangyuan ? 'Search by flavor…' : 'Search products or toppings…'} onChange={e => change('q', e.target.value)} /></label>
     </div>
     <div className={styles.meta}>
       <span className={styles.printOnly}>{dateLabel(filters)} (WIB) · {sourceName(filters.source)}{query ? ` · Search: ${filters.q}` : ''}</span>
       <span>{stamp ? <>Last updated <time dateTime={new Date(updatedAt).toISOString()}>{stamp}</time></> : 'No successful update yet'}</span>
-      <span className={styles.screenOnly}>Dates use order creation time. Search narrows tables and chart, not totals.</span>
+      <span className={styles.screenOnly}>{isTangyuan ? 'Dates use order creation time.' : 'Dates use order creation time. Search narrows tables and chart, not totals.'}</span>
     </div>
     <p role="status" className="sr-only">{notice}</p>
     {error && <p role="alert" className={styles.error}>{ready ? 'Could not refresh analytics. These numbers may be out of date.' : 'Could not load analytics.'} Select Refresh to try again.</p>}
-    {!ready && !error && <p role="status" className={styles.empty}>Loading preparation requirements and sales…</p>}
+    {!ready && !error && <p role="status" className={styles.empty}>{isTangyuan ? 'Loading Tangyuan filling counts…' : 'Loading preparation requirements and sales…'}</p>}
     {ready && !report && <p role="status" className={styles.empty}>Choose a valid start and end date. The end date must be on or after the start date.</p>}
 
     {report && summary && <>
+      {isTangyuan && <section className={styles.prep} aria-labelledby="tangyuan-heading">
+        <div className={styles.prepIntro}>
+          <div><h2 id="tangyuan-heading">Pieces by flavor</h2><p>Total ordered includes all paid, non-cancelled orders. Still to prepare counts only received and preparing orders.</p></div>
+        </div>
+        <div className={styles.prepBody}>
+          <DataTable name="Tangyuan filling counts" itemLabel="Filling" rows={fillings} columns={fillingColumns} initialSort="remaining" empty={query && report.tangyuanFillings.length ? 'No fillings match this search.' : 'No recorded fillings match these dates and sources.'} />
+          {report.tangyuanMissing > 0 && <p className={styles.payment} role="status"><strong>{n(report.tangyuanMissing)} {report.tangyuanMissing === 1 ? 'bowl is' : 'bowls are'} excluded.</strong> These orders have missing or incomplete filling details. Check the original orders before using these counts for prep.</p>}
+        </div>
+      </section>}
+
       {view === 'prep' && <section className={styles.prep} aria-labelledby="prep-heading">
         <div className={styles.prepIntro}>
           <div><h2 id="prep-heading">Preparation Requirements</h2><p>Paid orders only. Received and Preparing still need production. Ready for pickup is already prepared.</p></div>

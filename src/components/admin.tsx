@@ -33,8 +33,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "@/lib/api";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { products } from "@/data/products";
-import { newProduct } from '@/lib/catalog';
-import { type CatalogProduct } from "@/lib/catalog";
+import { describeFixedFillings, fixedTangyuanFillings, needsFillingReview, newProduct, type CatalogProduct } from '@/lib/catalog';
 import { ProductEditor } from "./product-editor";
 import { OptionChips } from "./option-chips";
 import { SidebarAccount } from "./auth-gate";
@@ -1391,8 +1390,9 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
   const count = cart.reduce((sum, line) => sum + line.quantity, 0);
   const canAdd = !unconfirmed && cart.length < 50;
   const unavailable = cart.some(line => workspace.unavailable.includes(line.productId) || !catalog.some(p => p.id === line.productId));
+  const needsReview = (line: Line) => needsFillingReview(catalog.find(p => p.id === line.productId), (line.selection as PosSelection | undefined)?.fillings);
   const qrisImage = workspace.event.qrisImage;
-  const payable = !!(open && cart.length && total.total > 0 && total.total <= 2147483647 && qrisImage && !storageError && !unavailable);
+  const payable = !!(open && cart.length && total.total > 0 && total.total <= 2147483647 && qrisImage && !storageError && !unavailable && !cart.some(needsReview));
   const nameError = name.trim().length < 2 ? 'Enter a customer name (at least 2 characters).' : '';
   const phoneError = !/^\+?[\d\s()-]+$/.test(phone.trim()) || !/^(?:0|62)?8\d{7,12}$/.test(phone.replace(/\D/g, '')) ? 'Enter a valid Indonesian WhatsApp number.' : '';
   function updateCart(update: (lines: Line[]) => Line[]) {
@@ -1478,6 +1478,7 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
                   <div className="flex items-baseline justify-between gap-2"><strong className="wrap-anywhere">{line.name}</strong><strong className="shrink-0 tabular-nums">{money(line.price * line.quantity)}</strong></div>
                   <p className="mt-0.5 wrap-anywhere text-xs leading-relaxed text-muted">{line.summary}</p>
                   {soldOut && <p className="mt-1 text-xs font-semibold text-error">No longer available. Remove this item.</p>}
+                  {!soldOut && needsReview(line) && <p className="mt-1 text-xs font-semibold text-error">Fillings have changed. Edit this bowl before payment.</p>}
                   <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2"><div className="flex items-center gap-2"><Stepper label={line.name} quantity={line.quantity} min={1} max={99} onChange={quantity => updateCart(lines => lines.map(item => item.id === line.id ? { ...item, quantity } : item))} /><span className="text-xs text-muted tabular-nums">{money(line.price)} each</span></div>
                     <div className="flex items-center gap-1">
                       {current && !soldOut && <button type="button" className={posStyles.textAction} aria-label={`Edit ${line.name}`} onClick={e => { e.currentTarget.focus(); setEditing(line); setProduct(current); }}>Edit</button>}
@@ -1661,7 +1662,8 @@ function Customize({
   const choices = product.customization.toppings;
   const broths = product.customization.broths ?? [];
   const group = product.customization.includedFillings;
-  const selectedFillings = (group?.choices ?? []).flatMap(({ id }) => fillings[id] > 0 ? [{ id, quantity: fillings[id] }] : []);
+  const fixed = fixedTangyuanFillings(product);
+  const selectedFillings = fixed ?? (group?.choices ?? []).flatMap(({ id }) => fillings[id] > 0 ? [{ id, quantity: fillings[id] }] : []);
   const filled = selectedFillings.reduce((sum, item) => sum + item.quantity, 0);
   const selectedChoices = choices.filter(t => selected.includes(t.id));
   const allowedTemperatures = product.temperatures ?? ['Cold', 'Warm'];
@@ -1737,7 +1739,11 @@ function Customize({
           </label>
         )}
         {!!broths.length && <fieldset className="min-w-0"><legend>Broth</legend><p className={posStyles.help}>Choose one, included in the price.</p><div className={posStyles.broths}>{broths.map(b => <label key={b.id} className={posStyles.choice}><input type="radio" name={`${formId}-broth`} value={b.id} checked={broth === b.id} onChange={() => setBroth(b.id)} />{b.image && <Image src={b.image} alt="" width={32} height={32} unoptimized /> }<span className="wrap-anywhere">{b.name}</span></label>)}</div></fieldset>}
-        {group && <fieldset className="min-w-0"><legend>{group.label}</legend><p role="status" className={posStyles.help}>{filled} of {group.requiredTotal} included fillings selected</p>
+        {fixed && <div className="text-sm">
+          <p><strong>Included per bowl:</strong> {describeFixedFillings(product)}.</p>
+          {editing && needsFillingReview(product, initial?.fillings) && <p role="status" className="mt-1 text-error">Save this item to accept the fixed mix.</p>}
+        </div>}
+        {group && !fixed && <fieldset className="min-w-0"><legend>{group.label}</legend><p role="status" className={posStyles.help}>{filled} of {group.requiredTotal} included fillings selected</p>
           {group.choices.map(({ id, name, image }) => <div key={id} className={posStyles.filling}><span className="flex min-w-0 items-center gap-2 wrap-anywhere">{image && <Image src={image} alt="" width={32} height={32} unoptimized />}{name}</span><Stepper label={name} quantity={fillings[id] ?? 0} min={0} max={(fillings[id] ?? 0) + Math.max(0, group.requiredTotal - filled)} onChange={quantity => setFillings(current => ({ ...current, [id]: quantity }))} /></div>)}
         </fieldset>}
         {customizable && (

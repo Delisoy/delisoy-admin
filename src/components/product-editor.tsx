@@ -3,8 +3,11 @@ import { ChevronDown, Plus } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   catalogProductSchema,
+  describeFixedFillings,
   iceOptions,
   productCategories,
+  tangyuanFillingIds,
+  tangyuanId,
   type CatalogChoice,
   type CatalogProduct,
 } from "@/lib/catalog";
@@ -166,7 +169,7 @@ export function ProductEditor({
     }
   }
   const { broths = [], includedFillings, toppings } = draft.customization;
-  const fixedTangyuan = draft.id === 'tang-yuan-soy-bowl' && draft.category === 'Soy Desserts';
+  const isTangyuan = draft.id === tangyuanId;
   function updateOptions(kind: keyof typeof optionLimit, update: (rows: CatalogChoice[]) => CatalogChoice[]) {
     setError('');
     setFeedback('');
@@ -209,7 +212,9 @@ export function ProductEditor({
             <div className="sm:col-span-2"><CatalogImageField image={option.image} kind={kind} busy={busy} onChange={(image) => patch({ image })} onUpload={(file) => upload(file, (image) => patch({ image }))} /></div>
           </div>
           {optionIssues.map(issue => <p key={`${issue.path.join('.')}:${issue.message}`} className="mt-2 text-xs text-error">{issue.message}</p>)}
-          <button type="button" className={`${button} mt-3 cursor-pointer`} aria-label={`Remove ${option.name || label}`} onClick={() => updateOptions(kind, (list) => list.filter(({ id }) => id !== option.id))}>Remove {label}</button>
+           {kind === 'filling' && isTangyuan && tangyuanFillingIds.includes(option.id)
+             ? <p className="mt-3 text-xs text-muted">Part of the fixed Tangyuan mix.</p>
+             : <button type="button" className={`${button} mt-3 cursor-pointer`} aria-label={`Remove ${option.name || label}`} onClick={() => updateOptions(kind, (list) => list.filter(({ id }) => id !== option.id))}>Remove {label}</button>}
           </div>
         </div>;
       })}
@@ -544,18 +549,27 @@ export function ProductEditor({
       </fieldset>
       <fieldset className="min-w-0 space-y-3 border-t border-border pt-3">
         <legend className="pr-3 font-editorial text-xl text-primary">Included fillings</legend>
-        <label className="flex min-h-11 items-center gap-3 text-sm">
-          <input type="checkbox" className="size-5 accent-primary" checked={!!includedFillings} disabled={fixedTangyuan}
+        {isTangyuan && includedFillings ? <>
+          <label className="inline-flex min-h-11 cursor-pointer items-center gap-3 rounded-md px-2 text-sm hover:bg-soft active:bg-sage/35 has-disabled:cursor-not-allowed">
+            <input type="checkbox" className="size-5 shrink-0 cursor-pointer accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed"
+              aria-describedby={`${formId}-filling-mode-help`} checked={includedFillings.mode !== 'fixed'}
+              onChange={(e) => change({ customization: { ...draft.customization, includedFillings: { ...includedFillings, mode: e.target.checked ? 'custom' : 'fixed' } } })} />
+            Allow customers to choose fillings
+          </label>
+          <p id={`${formId}-filling-mode-help`} className="text-sm text-muted">
+            {includedFillings.mode === 'fixed' ? `Fixed mix per bowl: ${describeFixedFillings(draft)}.` : 'Customers choose exactly 3 pieces per bowl. They can mix or repeat flavors.'}
+          </p>
+        </> : !isTangyuan && <label className="flex min-h-11 items-center gap-3 text-sm">
+          <input type="checkbox" className="size-5 accent-primary" checked={!!includedFillings}
             onChange={(e) => change({ customization: { ...draft.customization, includedFillings: e.target.checked ? { label: 'Choose fillings', requiredTotal: 3, choices: [] } : undefined } })} />
           Require a filling selection
-        </label>
+        </label>}
         {!includedFillings && <p className="text-sm text-muted">No filling selection is required.</p>}
         {includedFillings && <>
-          {fixedTangyuan && <p className="text-sm font-semibold text-primary">Tangyuan Bowl requires exactly 3 pieces.</p>}
-          <p className="text-xs text-muted">Fillings can be mixed or repeated. Paid add-ons never count toward this total.</p>
+          <p className="text-xs text-muted">Paid add-ons never count toward the included fillings.</p>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-sm font-semibold">Group label<input className={input} maxLength={80} value={includedFillings.label} onChange={(e) => change({ customization: { ...draft.customization, includedFillings: { ...includedFillings, label: e.target.value } } })} /></label>
-            <label className="text-sm font-semibold">Required total<input className={input} type="number" min={1} max={20} inputMode="numeric" readOnly={fixedTangyuan} value={includedFillings.requiredTotal} onChange={(e) => change({ customization: { ...draft.customization, includedFillings: { ...includedFillings, requiredTotal: Number(e.target.value) } } })} /></label>
+            <label className="text-sm font-semibold">Required total<input className={input} type="number" min={1} max={20} inputMode="numeric" readOnly={isTangyuan} value={includedFillings.requiredTotal} onChange={(e) => change({ customization: { ...draft.customization, includedFillings: { ...includedFillings, requiredTotal: Number(e.target.value) } } })} /></label>
           </div>
           {optionRows('filling', includedFillings.choices)}
         </>}
