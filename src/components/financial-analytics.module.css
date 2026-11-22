@@ -23,6 +23,7 @@
 .filters p { padding: .35rem 0; }
 .coverage { border: 1px solid var(--color-border); background: color-mix(in srgb, var(--sage-matcha) 28%, var(--soy-cream)); padding: .8rem 1rem; border-radius: .75rem; color: var(--deep-moss); }
 .coverage h2 { font-family: var(--font-sans); font-size: .95rem; font-weight: 600; }
+.coverage p { color: var(--deep-moss); }
 .coverage ul { margin-top: .35rem; padding-left: 1.1rem; list-style: disc; font-size: .8125rem; }
 .coverage a { font-weight: 600; text-decoration: underline; text-underline-offset: .16em; cursor: pointer; }
 .coverage a:hover { color: var(--color-primary-hover); }
@@ -54,10 +55,15 @@
 .finance [data-series='netRevenue'] { color: var(--deep-moss); }
 .finance [data-series='hpp'] { color: #77551c; }
 .finance [data-series='grossProfit'] { color: #594d74; }
-.timeline [data-series='hpp'] line { stroke-dasharray: 5 3; }
-.timeline [data-series='grossProfit'] line { stroke-dasharray: 2 2; }
+.finance [data-series='netProfit'] { color: #8b3934; }
+.finance [data-series='netProfit'] line { stroke-dasharray: 8 2 2 2; }
+.finance [data-series='hpp'] line { stroke-dasharray: 5 3; }
+.finance [data-series='grossProfit'] line { stroke-dasharray: 2 2; }
 .chartLabels { justify-content: space-between; }
 .legend { display: flex; flex-wrap: wrap; gap: .75rem; }
+.legend li { display: flex; align-items: center; gap: .5rem; max-width: 100%; }
+.legend svg { flex: none; }
+.legend line { stroke: currentColor; stroke-width: 2; }
 .chartLabels, .legend { font-size: .76rem; }
 .sort { max-width: 20rem; }
 .tableBox { overflow-x: auto; max-width: 100%; }

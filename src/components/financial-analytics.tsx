@@ -25,25 +25,55 @@ const integer = new Intl.NumberFormat('id-ID');
 const rp = (x: number | null) => x === null ? 'Incomplete' : x < 0 ? `−${money(-x)}` : money(x);
 const percent = (x: number | null) => x === null ? 'Not available' : `${integer.format(x)}%`;
 type Event = { id: string; name: string; day: string; active: boolean };
-type Target = { key: string; name: string; kind: string; product: string | null; options?: string[] };
-type Version = { id: string; key: string; effectiveOn: string; amount: number; included: string[]; evidence: string };
-type Settings = { targets: Target[]; versions: Version[]; events: Event[]; references: { name: string; amount: number; key: string | null }[] };
-
-function standaloneCostTargets({ targets, versions }: Settings, today: string) {
-  const current = new Map<string, Version>();
-  for (const version of versions) {
-    const previous = current.get(version.key);
-    if (version.effectiveOn <= today && (!previous || version.effectiveOn > previous.effectiveOn)) current.set(version.key, version);
-  }
-  const bundled = new Set(targets.filter(target => target.kind === 'Product').flatMap(target => current.get(target.key)?.included ?? []));
-  return targets.filter(target => !(['Base', 'Broth', 'Filling'].includes(target.kind) && bundled.has(target.key)));
-}
+type CostTarget = { key: string; name: string; kind: 'Product' | 'Add-on'; price: number | null; portion?: string; defaultIncluded?: string[] };
+type CostVersion = { id: string; key: string; amount: number; effectiveOn: string; included: string[]; inactive?: boolean };
+type Settings = { events: Event[]; targets: CostTarget[]; versions: CostVersion[]; revisions: Record<string, string> };
 
 type Expense = { id: string; eventId: string | null; day: string; category: string; description: string; amount: number; notes: string; revision: number };
 type Totals = { gross: number; discounts: number; adjustments: number; packaging: number; tax: number; delivery: number; netRevenue: number; knownHpp: number; hpp: number | null; grossProfit: number | null; expenses: number; netProfit: number | null; margin: number | null };
 type Profit = { key: string; name: string; kind: string; units: number; netRevenue: number; knownHpp: number; hpp: number | null; grossProfit: number | null; margin: number | null };
 type Report = { summary: Totals; orders: { total: number; paid: number; pending: number; paidRevenue: number; pendingRevenue: number }; rows: Profit[]; trend: (Totals & { day: string })[]; expenses: Expense[]; postedAdjustments: { id: string; orderId: string; day: string; kind: string; merchandise: number; packaging: number; tax: number; delivery: number; evidence: string; status: string }[]; expenseBreakdown: { name: string; amount: number }[]; quality: { undated: number; paidCancellations: number; awaitingPickup: number; legacyLines: number; estimatedLines: number; expensesConfirmed: boolean; unresolvedComponents: { key: string; name: string }[] } };
-type Editor = { kind: 'expense'; item?: Expense } | { kind: 'delete'; item: Expense } | { kind: 'hpp'; item?: Target; reference?: number } | { kind: 'event' | 'adjustment' | 'reconcile' | 'review' };
+type Editor = { kind: 'expense'; item?: Expense } | { kind: 'delete'; item: Expense } | { kind: 'event' | 'adjustment' | 'reconcile' | 'review' };
+
+function MasterHpp({ settings, save }: { settings: Settings; save: (path: string, method: string, body: unknown) => Promise<void> }) {
+  const [kind, setKind] = useState('Product');
+  const [editing, setEditing] = useState<CostTarget | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const latest = (key: string) => settings.versions.find(x => x.key === key && x.effectiveOn <= day());
+  const rows = settings.targets.filter(x => x.kind === kind);
+  const current = editing ? (settings.versions.find(x => x.key === editing.key && !x.inactive) ?? latest(editing.key)) : undefined;
+  return <section id="master-hpp" className={s.panel}>
+    <div className={s.sectionHead}><div><h2>Master HPP</h2><p>Set one cost per selling unit. Selling prices come from the catalog and are not changed here.</p></div>
+      <label>Cost group<select value={kind} onChange={e => setKind(e.target.value)}><option value="Product">Main products</option><option value="Add-on">Add-ons</option></select></label>
+    </div>
+    <Ledger title="Master HPP" rows={rows.map(x => ({ id: x.key }))} headers={['Product / Add-on', 'Selling price', 'Current HPP', 'Actions']} render={id => {
+      const row = rows.find(x => x.key === id)!;
+      const version = latest(id);
+      const scheduled = settings.versions.find(x => x.key === id && x.effectiveOn > day());
+      return <><th scope="row">{row.name}{row.portion && <small>{row.portion} per portion</small>}</th><td>{row.price === null ? 'Varies by product' : money(row.price)}</td><td>{version && !version.inactive ? money(version.amount) : 'Not configured'}{scheduled && <small>Scheduled {scheduled.effectiveOn}: {money(scheduled.amount)}</small>}</td><td><button type="button" aria-label={`Edit HPP for ${row.name}`} onClick={() => { setError(''); setEditing(row); }}>Edit HPP</button></td></>;
+    }} />
+    <p className={s.help}>Bowl HPP includes broth and included fillings. Extra toppings use their own HPP. Changes never rewrite locked pickup costs.</p>
+    {editing && <Modal title={`Edit HPP: ${editing.name}`} busy={busy} onClose={() => { if (!busy) setEditing(null); }} footer={<button type="submit" form="master-hpp-form" className={s.primary} disabled={busy}>{busy ? 'Saving…' : 'Save HPP'}</button>}>
+      <form id="master-hpp-form" className={s.fields} onSubmit={async event => {
+        event.preventDefault(); setBusy(true); setError('');
+        const values = new FormData(event.currentTarget);
+        try {
+          const included = [...new Set([...(current?.included ?? []), ...(editing.defaultIncluded ?? [])])];
+          await save('/hpp', 'POST', { key: editing.key, amount: Number(values.get('amount')), effectiveOn: values.get('date'), included, expectedVersion: settings.revisions[editing.key] ?? null });
+          setEditing(null);
+        } catch (error) { setError(error instanceof Error ? error.message : 'Could not save HPP. Try again.'); }
+        finally { setBusy(false); }
+      }}>
+        <p>Selling price: {editing.price === null ? 'Varies by product' : money(editing.price)}{editing.portion ? ` · ${editing.portion} per portion` : ''}</p>
+        <label>HPP per selling unit (IDR)<input name="amount" required type="number" step={1} min={0} max={100000000} defaultValue={current && !current.inactive ? current.amount : ''} /></label>
+        <label>Effective from<input name="date" type="date" required defaultValue={current?.effectiveOn ?? day()} /></label>
+        {editing.kind === 'Product' && <p>Broth and included fillings are already covered by this bowl’s cost. Paid add-ons are configured separately.</p>}
+        {error && <p role="alert" className={s.error}>{error}</p>}
+      </form>
+    </Modal>}
+  </section>;
+}
 
 function exportCsv(name: string, rows: (string | number)[][]) {
   const url = URL.createObjectURL(new Blob(['\uFEFF', csvText(rows)], { type: 'text/csv;charset=utf-8;' }));
@@ -56,12 +86,9 @@ function EventOptions({ events }: { events: Event[] }) {
 }
 
 function EditorDialog({ editor, settings, close, save, scope }: { editor: Editor; settings: Settings; close: () => void; save: (path: string, method: string, body: unknown) => Promise<void>; scope: Record<string, string> }) {
-  const [key, setKey] = useState(editor.kind === 'hpp' ? editor.item?.key ?? '' : '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const target = settings.targets.find(item => item.key === key);
-  const prior = settings.versions.find(item => item.key === key && item.effectiveOn <= day());
-  const titles = { expense: editor.kind === 'expense' && editor.item ? 'Edit Expense' : 'Add Expense', delete: 'Delete Expense?', hpp: 'Add HPP Version', event: 'Add Bazaar Event', adjustment: 'Record Sales Adjustment', reconcile: 'Reconcile Historical Order', review: 'Confirm Expense Coverage' };
+  const titles = { expense: editor.kind === 'expense' && editor.item ? 'Edit Expense' : 'Add Expense', delete: 'Delete Expense?', event: 'Add Bazaar Event', adjustment: 'Record Sales Adjustment', reconcile: 'Reconcile Historical Order', review: 'Confirm Expense Coverage' };
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); setBusy(true); setError('');
     const data = new FormData(e.currentTarget);
@@ -70,7 +97,6 @@ function EditorDialog({ editor, settings, close, save, scope }: { editor: Editor
       switch (editor.kind) {
         case 'expense': await save(editor.item ? `/expenses/${editor.item.id}` : '/expenses', editor.item ? 'PUT' : 'POST', { day: v('day'), eventId: v('event') || null, category: v('category'), description: v('description'), amount: Number(v('amount')), notes: v('notes'), ...(editor.item ? { revision: editor.item.revision } : {}) }); break;
         case 'delete': await save(`/expenses/${editor.item.id}`, 'DELETE', { revision: editor.item.revision }); break;
-        case 'hpp': await save('/hpp', 'POST', { key, effectiveOn: v('day'), amount: Number(v('amount')), included: data.getAll('included'), evidence: v('evidence') }); break;
         case 'event': await save('/events', 'POST', { name: v('name'), day: v('day') }); break;
         case 'adjustment': await save('/adjustments', 'POST', { orderId: v('order'), day: v('day'), kind: v('kind'), merchandise: Number(v('merchandise')), packaging: Number(v('packaging')), tax: Number(v('tax')), delivery: Number(v('delivery')), evidence: v('evidence') }); break;
         case 'reconcile': await save('/reconcile-order', 'PUT', { orderId: v('order'), ...(v('day') ? { day: v('day') } : {}), ...(v('event') ? { eventId: v('event') } : {}), evidence: v('evidence') }); break;
@@ -92,14 +118,6 @@ function EditorDialog({ editor, settings, close, save, scope }: { editor: Editor
         <p>Record packaging costs only if they aren’t already in HPP. Don’t enter ingredient purchases that are already counted through HPP.</p>
       </>}
       {editor.kind === 'delete' && <p>Remove {editor.item.description} ({rp(editor.item.amount)}) from the expense register? The removal will be recorded in the audit log.</p>}
-      {editor.kind === 'hpp' && <>
-        <label>Cost item<select name="target" required value={key} onChange={e => setKey(e.target.value)}><option value="">Select an item</option>{standaloneCostTargets(settings, day()).map(item => <option key={item.key} value={item.key}>{item.kind}: {item.name}{item.product ? ` · ${item.product}` : ''}</option>)}</select></label>
-        <label>Effective from<input required type="date" name="day" defaultValue={day()} /></label>
-        <label>HPP per selling unit (IDR)<input key={key} name="amount" required type="number" min={0} max={100000000} step={1} defaultValue={editor.reference ?? prior?.amount} /></label>
-        {!!target?.options?.length && <fieldset key={key}><legend>Options already included in this product’s HPP</legend>{target.options.map(id => <label className={s.check} key={id}><input type="checkbox" name="included" value={id} defaultChecked={prior?.included.includes(id)} />{settings.targets.find(x => x.key === id)?.name ?? id}</label>)}</fieldset>}
-        <label>Cost source or evidence<input required name="evidence" minLength={2} maxLength={300} /></label>
-        <p>Verify any reference amount before saving. A new version never changes an existing pickup snapshot. Add-ons included in a product’s HPP have no additional cost on that sale.</p>
-      </>}
       {editor.kind === 'event' && <><label>Event name<input required name="name" minLength={2} maxLength={80} /></label><label>Event date<input required name="day" type="date" /></label></>}
       {(editor.kind === 'adjustment' || editor.kind === 'reconcile') && <>
         <label>Order ID<input required name="order" maxLength={40} /></label>
@@ -138,11 +156,11 @@ function Bars({ title, values, note }: { title: string; values: { name: string; 
 }
 
 function Trend({ points }: { points: Report['trend'] }) {
-  const series = [{ key: 'netRevenue', label: 'Net revenue' }, { key: 'hpp', label: 'HPP' }, { key: 'grossProfit', label: 'Gross profit' }] as const;
+  const series = [{ key: 'netRevenue', label: 'Net revenue' }, { key: 'hpp', label: 'HPP' }, { key: 'grossProfit', label: 'Gross profit' }, { key: 'netProfit', label: 'Net profit (recorded expenses)' }] as const;
   if (!points.length) return <figure className={s.panel}><figcaption>Revenue, HPP &amp; Gross Profit</figcaption><p className={s.help}>No recorded activity in this period.</p></figure>;
   if (points.length === 1) {
     const point = points[0];
-    return <Bars title={`Revenue, HPP & Gross Profit · ${point.day} WIB`} values={series.flatMap(({ key, label }) => point[key] === null ? [] : [{ name: label, amount: point[key] }])} note={point.hpp === null ? 'HPP and gross profit are incomplete for this day.' : undefined} />;
+    return <Bars title={`Financial performance · ${point.day} WIB`} values={series.flatMap(({ key, label }) => point[key] === null ? [] : [{ name: label, amount: point[key] }])} note={point.hpp === null ? 'HPP and profit are incomplete for this day.' : undefined} />;
   }
   const values = points.flatMap(x => series.map(y => x[y.key] ?? 0));
   const low = Math.min(0, ...values), high = Math.max(1, ...values);
@@ -150,6 +168,7 @@ function Trend({ points }: { points: Report['trend'] }) {
   const x = (d: string) => first === last ? 280 : 12 + 536 * (Date.parse(d) - first) / (last - first);
   const y = (v: number) => 135 - 120 * (v - low) / (high - low);
   return <figure className={s.panel}><figcaption>Revenue, HPP &amp; Gross Profit</figcaption><p className={s.help}>Recorded activity by day (WIB). Missing HPP or profit is not plotted.</p>
+    <ul className={s.legend} aria-label="Chart legend">{series.map(x => <li key={x.key} data-series={x.key}><svg width="48" height="16" viewBox="0 0 48 16" aria-hidden="true"><line x1="2" x2="46" y1="8" y2="8" /></svg><span>{x.label}</span></li>)}</ul>
     <svg viewBox="0 0 560 150" width="560" height="150" className={s.timeline} aria-hidden="true">
       {[...new Set([low, 0, high])].map(value => <g key={value}><line x1="0" x2="560" y1={y(value)} y2={y(value)} className={value === 0 ? s.zero : s.gridLine} /></g>)}
       {series.map(({ key }) => <g key={key} data-series={key}>{points.map((point, i) => {
@@ -158,7 +177,7 @@ function Trend({ points }: { points: Report['trend'] }) {
       })}</g>)}
     </svg>
     <div className={s.chartLabels}><span>{points[0].day}</span><span>Scale: {rp(low)} to {rp(high)}</span><span>{points.at(-1)?.day}</span></div>
-    <ul className={s.legend}>{series.map(x => <li key={x.key} data-series={x.key}>{x.label}</li>)}</ul>
+    <p className={s.help}>Gross profit and net profit can overlap when no operating expenses are recorded.</p>
     <details><summary>View daily figures</summary><Ledger title="Daily financial figures" rows={points.map(p => ({ id: p.day }))} headers={['Date', ...series.map(x => x.label)]} render={id => <><th scope="row">{id}</th>{series.map(({ key }) => <td key={key}>{rp(points.find(x => x.day === id)![key])}</td>)}</>} /></details>
   </figure>;
 }
@@ -171,8 +190,8 @@ export function FinancialAnalytics() {
   const [actionError, setActionError] = useState('');
   const [eventBusy, setEventBusy] = useState(false);
   const [sort, setSort] = useState('profit');
+  const [itemKind, setItemKind] = useState('All items');
   const [category, setCategory] = useState('');
-  const [costSearch, setCostSearch] = useState('');
   const window = analyticsWindow(readAnalyticsFilters(new URLSearchParams({ range: params.get('finRange') ?? 'month', from: params.get('finFrom') ?? '', to: params.get('finTo') ?? '' })));
   const event = params.get('finEvent') ?? '';
   const mode = (Object.keys(orderScopes) as (keyof typeof orderScopes)[]).find(key => key === params.get('finMode')) ?? 'all';
@@ -191,13 +210,12 @@ export function FinancialAnalytics() {
   const overview = data?.summary;
   const quality = data?.quality;
   const orders = data?.orders;
-  const costTargets = configured ? standaloneCostTargets(configured, day()) : [];
   const eventName = (id: string | null) => configured?.events.find(event => event.id === id)?.name ?? 'Unassigned';
   const expenses = data?.expenses.filter(x => !category || x.category === category) ?? [];
   const headline: { label: string; value: number | null; ratio?: boolean }[] = overview ? [
     { label: 'Gross Sales', value: overview.gross }, { label: projection ? 'Projected Net Revenue' : 'Net Revenue', value: overview.netRevenue }, { label: projection ? 'Estimated HPP' : 'Total HPP / COGS', value: overview.hpp }, { label: projection ? 'Estimated Gross Profit' : 'Gross Profit', value: overview.grossProfit }, { label: 'Operating Expenses', value: overview.expenses }, { label: projection ? 'Estimated Net Profit' : 'Net Profit', value: overview.netProfit }, { label: projection ? 'Estimated Net Profit Margin' : 'Net Profit Margin', value: overview.margin, ratio: true },
   ] : [];
-  const ranked = (kind: string) => (data?.rows.filter(x => x.kind === kind) ?? []).toSorted((a, b) => {
+  const ranked = () => (data?.rows.filter(x => x.kind !== 'Unallocated' && (itemKind === 'All items' || x.kind === itemKind)) ?? []).toSorted((a, b) => {
     const key = sort === 'sales' ? 'netRevenue' : sort === 'margin' ? 'margin' : 'grossProfit';
     const first = a[key], second = b[key];
     return first === null ? second === null ? a.name.localeCompare(b.name) : 1 : second === null ? -1 : (sort === 'loss' ? first - second : second - first) || a.name.localeCompare(b.name);
@@ -210,12 +228,14 @@ export function FinancialAnalytics() {
     await Promise.all([client.invalidateQueries({ queryKey: ['finance'] }), client.invalidateQueries({ queryKey: ['finance-settings'] })]);
     setNotice('Financial record saved.');
   }
-  function profitability(kind: string, title: string) {
-    const rows = ranked(kind);
+  function profitability() {
+    const title = 'Profitability Breakdown';
+    const rows = ranked();
     const byId = new Map(rows.map(x => [x.key, x]));
     return <section className={s.panel}>
-      <div className={s.sectionHead}><h2>{title}</h2><button type="button" disabled={!exportsReady} onClick={() => exportCsv(`${kind.toLowerCase()}-profitability`, [...csvHeader(), rowFields, ...rows.map(x => [x.name, x.units, x.netRevenue, csvValue(x.hpp), csvValue(x.grossProfit), csvValue(x.margin)])])}>Export CSV</button></div>
-      <Ledger title={title} rows={rows.map(x => ({ id: x.key }))} headers={rowFields} render={id => { const x = byId.get(id)!; return <><th scope="row">{x.name}</th><td>{integer.format(x.units)}</td><td>{rp(x.netRevenue)}</td><td>{rp(x.hpp)}</td><td className={(x.grossProfit ?? 0) < 0 ? s.loss : undefined}>{rp(x.grossProfit)}</td><td>{percent(x.margin)}</td></>; }} />
+      <div className={s.sectionHead}><h2>{title}</h2><button type="button" disabled={!exportsReady} onClick={() => exportCsv('profitability', [...csvHeader(), ['Item filter', itemKind], rowFields, ...rows.map(x => [x.name, x.units, x.netRevenue, csvValue(x.hpp), csvValue(x.grossProfit), csvValue(x.margin)])])}>Export CSV</button></div>
+      <div className={s.actions}><label>Items<select value={itemKind} onChange={e => setItemKind(e.target.value)}><option>All items</option><option value="Product">Products</option><option value="Add-on">Add-ons</option></select></label><label>Sort profitability<select value={sort} onChange={e => setSort(e.target.value)}><option value="profit">Highest profit</option><option value="loss">Lowest profit</option><option value="sales">Highest sales</option><option value="margin">Highest gross margin</option></select></label></div>
+      <Ledger title={title} rows={rows.map(x => ({ id: x.key }))} headers={rowFields} render={id => { const x = byId.get(id)!; return <><th scope="row">{x.name}<small>{x.kind}</small></th><td>{integer.format(x.units)}</td><td>{rp(x.netRevenue)}</td><td>{rp(x.hpp)}</td><td className={(x.grossProfit ?? 0) < 0 ? s.loss : undefined}>{rp(x.grossProfit)}</td><td>{percent(x.margin)}</td></>; }} />
     </section>;
   }
   return <article className={s.finance}>
@@ -232,8 +252,9 @@ export function FinancialAnalytics() {
     {report.isError && <p role="alert" className={s.error}>{report.error.message} Select Refresh to try again.</p>}
     {settings.isError && <p role="alert" className={s.error}>Could not load financial settings. <button type="button" onClick={() => void settings.refetch()}>Retry settings</button></p>}
     {quality && overview && orders && <>
-      <aside className={s.coverage} aria-label="Financial data coverage">
-        <h2>{projection ? orders.total ? 'Order Projection' : 'No Matching Orders in This Period' : !orders.total ? 'No Paid Pickups in This Period' : !quality.expensesConfirmed || quality.undated || quality.paidCancellations || overview.hpp === null ? 'Review Before Using These Figures' : 'Reporting Coverage'}</h2>
+      <div className={s.coverage} aria-label="Financial data coverage">
+        <p><strong>{overview.hpp === null ? 'HPP incomplete' : 'HPP complete'}</strong>{projection ? ' · Financial results are projected' : quality.estimatedLines ? ' · Financial results are estimated' : ''}{quality.legacyLines || quality.undated ? ' · Historical costs unavailable' : ''} · <a href="#master-hpp">Manage HPP</a></p>
+        <details><summary>Reporting details</summary>
         <ul>
           <li>{scopeDescriptions[mode]}{!projection && !orders.total && <> <Link href="/orders?status=Ready&payment=Paid">View paid orders ready for pickup</Link>.</>}</li>
           {projection && !!quality.estimatedLines && <li>{integer.format(quality.estimatedLines)} order lines use reference HPP instead of locked pickup costs.</li>}
@@ -243,30 +264,25 @@ export function FinancialAnalytics() {
           {!!quality.paidCancellations && <li>{quality.paidCancellations} paid cancellations still need refund reconciliation. They are not sales.</li>}
           {!projection && !!quality.awaitingPickup && <li>{quality.awaitingPickup} paid orders before the period end are currently awaiting pickup and are not sales.</li>}
           {!!quality.legacyLines && <li>{quality.legacyLines} lines have no verified price breakdown; their revenue is shown under Unallocated Sales.</li>}
-          {!!quality.unresolvedComponents.length && <li>Check HPP coverage: {quality.unresolvedComponents.map(x => x.name).join(', ')}.</li>}
+          {!!quality.unresolvedComponents.length && <li>{quality.unresolvedComponents.length} selected items have no applicable HPP. Check Master HPP below.</li>}
         </ul>
-      </aside>
+        {!!data?.rows.some(row => row.kind === 'Unallocated') && <Ledger title="Unmatched historical sales" rows={data.rows.filter(row => row.kind === 'Unallocated').map(row => ({ id: row.key }))} headers={rowFields} render={id => { const row = data.rows.find(x => x.key === id)!; return <><th scope="row">{row.name}</th><td>{row.units}</td><td>{rp(row.netRevenue)}</td><td>{rp(row.hpp)}</td><td>{rp(row.grossProfit)}</td><td>{percent(row.margin)}</td></>; }} />}
+        </details>
+      </div>
       <section aria-labelledby="financial-overview"><h2 id="financial-overview">Financial Overview</h2>
         <p className={s.help}><strong>{integer.format(orders.total)} {projection ? 'orders' : 'paid pickups'}</strong>{projection && <> · {integer.format(orders.paid)} paid ({rp(orders.paidRevenue)}) · {integer.format(orders.pending)} unpaid or unverified ({rp(orders.pendingRevenue)})</>}</p>
         <dl className={s.metrics}>{headline.map(x => <div key={x.label} className={x.label.endsWith('Net Profit') ? s.focusMetric : undefined}><dt>{x.label}</dt><dd className={(x.value ?? 0) < 0 ? s.loss : undefined}>{x.ratio ? percent(x.value) : rp(x.value)}</dd>{x.label.includes('Net Profit') && x.value !== null && !quality.expensesConfirmed && <small>Based on recorded expenses</small>}</div>)}</dl>
         <p className={s.help}>Discounts {rp(overview.discounts)} · Sales reductions {rp(overview.adjustments)} · Packaging {rp(overview.packaging)} · Tax {rp(overview.tax)} · Delivery {rp(overview.delivery)}. Packaging, tax and delivery are tracked separately from merchandise revenue.</p>
       </section>
-      <div className={s.charts}><Trend points={data!.trend} /><Bars title="Gross Profit by Product" values={data!.rows.filter(x => x.kind === 'Product' && x.grossProfit !== null).toSorted((a, b) => b.grossProfit! - a.grossProfit!).slice(0, 8).map(x => ({ name: x.name, amount: x.grossProfit! }))} /><Bars title="Operating Expenses by Category" values={data!.expenseBreakdown} /></div>
-      <label className={s.sort}>Sort profitability<select value={sort} onChange={e => setSort(e.target.value)}><option value="profit">Highest profit</option><option value="loss">Lowest profit</option><option value="sales">Highest sales</option><option value="margin">Highest gross margin</option></select></label>
-      {profitability('Product', 'Product Profitability')}{profitability('Add-on', 'Add-on Profitability')}
-      {!!ranked('Unallocated').length && profitability('Unallocated', 'Unallocated Sales')}
+      {profitability()}
     </>}
     {configured && <>
+      <MasterHpp settings={configured} save={save} />
       <section className={s.panel}><div className={s.sectionHead}><h2>Operating Expenses</h2><div className={s.actions}><button type="button" onClick={() => setEditor({ kind: 'expense' })}>Add expense</button><button type="button" disabled={!exportsReady} onClick={() => exportCsv('expenses', [...csvHeader(), ['Category filter', category || 'All'], ['Displayed expense total (IDR)', expenses.reduce((sum, x) => sum + x.amount, 0)], [], ['Date', 'Category', 'Description', 'Amount (IDR)', 'Event', 'Notes'], ...expenses.map(x => [x.day, x.category, x.description, x.amount, eventName(x.eventId), x.notes])])}>Export CSV</button><button type="button" disabled={!exportsReady || !scope || scope.to >= day()} onClick={() => setEditor({ kind: 'review' })}>Confirm coverage</button></div></div>
         <div className={s.actions}><label>Expense category<select value={category} onChange={e => setCategory(e.target.value)}><option value="">All categories</option>{categories.map(x => <option key={x}>{x}</option>)}</select></label><p>{data ? `Filtered total: ${rp(expenses.reduce((sum, x) => sum + x.amount, 0))}` : 'No report loaded'}</p></div>
         <Ledger title="Operating expenses" rows={expenses} headers={['Date and description', 'Category', 'Event', 'Amount', 'Actions']} render={id => { const x = expenses.find(row => row.id === id)!; return <><th scope="row">{x.description}<small>{x.day}{x.notes ? ` · ${x.notes}` : ''}</small></th><td>{x.category}</td><td>{eventName(x.eventId)}</td><td>{rp(x.amount)}</td><td><div className={s.actions}><button type="button" aria-label={`Edit ${x.description}`} onClick={() => setEditor({ kind: 'expense', item: x })}>Edit</button><button type="button" aria-label={`Delete ${x.description}`} onClick={() => setEditor({ kind: 'delete', item: x })}>Delete</button></div></td></>; }} />
       </section>
-      <section className={s.panel}><div className={s.sectionHead}><div><h2>Master HPP</h2><p>Set costs per selling unit. Broth, fillings, and other components already included in a product’s HPP don’t need a separate entry.</p></div><button type="button" onClick={() => setEditor({ kind: 'hpp' })}>Add HPP version</button></div>
-        <label className={s.sort}>Find a cost item<input type="search" value={costSearch} onChange={e => setCostSearch(e.target.value)} /></label>
-        <Ledger title="Master HPP" rows={costTargets.filter(x => `${x.kind} ${x.name} ${x.product ?? ''}`.toLowerCase().includes(costSearch.trim().toLowerCase())).map(x => ({ id: x.key }))} headers={['Item', 'Current HPP', 'Cost versions']} render={id => { const x = costTargets.find(item => item.key === id)!; const versions = configured.versions.filter(v => v.key === id); const current = versions.find(v => v.effectiveOn <= day()); return <><th scope="row">{x.name}<small>{x.kind}{x.product ? ` · ${x.product}` : ''}</small></th><td>{current ? rp(current.amount) : 'Not configured'}</td><td><button type="button" aria-label={`Add HPP version for ${x.name}`} onClick={() => setEditor({ kind: 'hpp', item: x })}>Add version</button>{versions.length > 0 && <details><summary>Cost history ({versions.length})</summary><ul>{versions.map(v => <li key={v.id}>{v.effectiveOn} · {rp(v.amount)} · {v.evidence}</li>)}</ul></details>}</td></>; }} />
-        <details><summary>Spreadsheet reference costs (not approved)</summary><ul className={s.references}>{configured.references.map(x => <li key={x.name}><span>{x.name} · {rp(x.amount)}</span><button type="button" aria-label={`Review reference for ${x.name}`} onClick={() => setEditor({ kind: 'hpp', item: configured.targets.find(y => y.key === x.key), reference: x.amount })}>{x.key ? 'Review reference' : 'Map manually'}</button></li>)}</ul></details>
-      </section>
-      <section className={s.panel}><div className={s.sectionHead}><h2>Event &amp; Sales Reconciliation</h2><div className={s.actions}><button type="button" onClick={() => setEditor({ kind: 'event' })}>Add event</button><button type="button" onClick={() => setEditor({ kind: 'adjustment' })}>Record adjustment</button><button type="button" onClick={() => setEditor({ kind: 'reconcile' })}>Reconcile order</button></div></div>
+      <details className={s.panel}><summary>Advanced financial controls</summary><div className={s.actions}><button type="button" onClick={() => setEditor({ kind: 'event' })}>Add event</button><button type="button" onClick={() => setEditor({ kind: 'adjustment' })}>Record adjustment</button><button type="button" onClick={() => setEditor({ kind: 'reconcile' })}>Reconcile order</button></div>
         <p className={s.help}>The active event is attached to new transactions. Historical orders stay unassigned until verified.</p>
         <form className={s.actions} onSubmit={async e => { e.preventDefault(); const values = new FormData(e.currentTarget); setEventBusy(true); setActionError(''); try { await save('/active-event', 'PUT', { id: values.get('event') || null }); } catch (err) { setActionError(err instanceof Error ? err.message : 'Could not update event.'); } finally { setEventBusy(false); } }}>
           <label>Active event<select key={configured.events.find(x => x.active)?.id ?? 'none'} name="event" defaultValue={configured.events.find(x => x.active)?.id ?? ''}><option value="">No active event</option><EventOptions events={configured.events} /></select></label><button type="submit" disabled={eventBusy}>{eventBusy ? 'Saving…' : 'Set active event'}</button>
@@ -278,8 +294,9 @@ export function FinancialAnalytics() {
             return <><th scope="row">{x.orderId}<small>{x.kind} · {x.status}</small></th><td>{x.day}</td><td>{rp(x.merchandise)}</td><td>{rp(x.packaging + x.tax + x.delivery)}</td><td>{x.evidence}</td></>;
           }} />
         </details>}
-      </section>
+      </details>
     </>}
+    {data && <section aria-labelledby="financial-trends"><h2 id="financial-trends">Financial Trends</h2><Trend points={data.trend} /></section>}
     {actionError && <p role="alert" className={s.error}>{actionError}</p>}
     <p role="status" className="sr-only">{notice}</p>
     {editor && configured && <EditorDialog editor={editor} settings={configured} close={() => setEditor(null)} save={save} scope={scope ?? {}} />}

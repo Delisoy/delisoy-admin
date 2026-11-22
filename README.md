@@ -17,7 +17,7 @@ Open http://localhost:3002.
 
 - `/`: order counts, recorded demo payments, latest orders, popular items, activity.
 - `/analytics`: paid demand and preparation counts by product and topping, with WIB order-date and source filters, CSV, and a printable preparation list. All dates is the default so older preorders are visible. Ready for pickup is already prepared. Unpaid orders and proofs awaiting verification are listed separately.
-- `/analytics?view=finance`: financial overview, profitability by product and add-on, Master HPP, operating expenses, and event and sales reconciliation. Requires the matching `delisoy-api` release and migration `010_financial_analytics.sql`.
+- `/analytics?view=finance`: overview, unified product/add-on profitability, Master HPP, operating expenses, and financial trends. Requires the matching API release and migrations through `011_product_hpp.sql`.
 - `/orders`: status counts, search and filters, 10 orders per page, export all orders to CSV, and open individual details. Use the table to advance paid orders through Received, Preparing, Ready for pickup, and Picked up. Selection stays on the current page and is limited to one fulfillment stage. Pickup requires confirmation.
 - `/orders/[id]`: review QRIS proof, advance fulfillment, cancel with a reason, or restore a cancelled order. Set `CUSTOMER_SITE_URL` if re-upload links should point to a customer site other than `https://delisoy.shop`.
 - `/pos`: product customization, Build Your Bowl, quantity controls, customer details, order creation.
@@ -42,11 +42,12 @@ Cancellation does not issue a refund. Order drafts currently live only on the PO
 
 ## Financial reporting
 
-- **All orders**, the default finance view, projects revenue and profit for non-cancelled orders by order date (WIB). It separates paid from unpaid or unverified order value and applies merchandise reductions recorded through the report end date. For orders without locked HPP, it estimates using the applicable HPP version or the current approved cost if no version existed on the order date. Historical add-on prices are never guessed; combined line revenue stays unallocated.
+- **All orders**, the default finance view, projects revenue and profit for non-cancelled orders by order date (WIB). It separates paid from unpaid or unverified order value and applies merchandise reductions recorded through the report end date. Unsnapshotted lines use the currently active Master HPP for each product/add-on, even for older orders. Saving an active HPP refreshes the overview, profitability and trends together. Future cost versions wait until their effective date; locked pickup costs are unchanged. Historical add-on prices are never guessed; combined line revenue remains in the reporting details.
 - **Picked up** reports verified paid sales by pickup date (WIB). Recorded merchandise refunds and reductions apply on their posting date, no earlier than pickup. Expenses use the date incurred in both views. Record a refund only after confirming it outside Delisoy.
 - **Awaiting verification** covers unpaid orders, and **Verified, awaiting pickup** covers paid Received, Preparing, and Ready for pickup orders. Both use order dates and show projected profit. Operating expenses are scoped to the selected dates and event, not to order status, so do not add the net profit shown by separate filters.
 - Gross sales are recorded merchandise prices before discounts. Net revenue subtracts discounts and recorded merchandise reductions. Tax, packaging charges, and delivery charges are shown separately. Gross profit subtracts HPP; net profit subtracts recorded operating expenses. Net margin is not applicable when net revenue is zero or negative.
-- Set an active event before accepting event orders, and approve the applicable HPP under **Master HPP** before pickup. For customized products, explicitly mark which options are included and give other selected options their own costs. The spreadsheet reference amounts are not used until approved; saving HPP never changes selling prices or old pickup snapshots.
+- Manage costs under **Finance → Master HPP**, grouped into Main products and Add-ons. Enter a cost per selling unit and an effective date. Selling prices come from the catalog and cannot be changed here. Same-day edits append an immutable version with a concurrency check. Broth and included fillings are covered by bowl costs, not separate cost entries. Advanced event/refund/reconciliation controls remain collapsed in Finance.
+- Scheduled HPP is shown separately from current HPP. A correction for today does not erase a future schedule; use its effective date when revising a scheduled amount.
 - Historical pickups without a verified date are excluded until reconciled. Missing price splits are shown as unallocated, and unsupported costs or profits as incomplete rather than zero. Unverified event assignments stay unassigned. Net profit and margin reflect recorded expenses only until a closed period’s expense coverage is confirmed. Expense edits invalidate confirmations.
 
 ## Checks
@@ -63,3 +64,5 @@ With the dev server running, execute `scripts/check-orders.mjs` via Playwright M
 Run `scripts/check-analytics.mjs` the same way for the prep report, filters, CSV, print media, and layout from 320 to 1440px. It intercepts API requests and does not write to the database.
 
 Run `scripts/check-finance.mjs` for the finance tab, date and event filters, HPP approval, expenses, exports, and responsive layout. API fixtures are isolated in the browser. The API repository also provides `pnpm run test:finance` for a disposable PostgreSQL database.
+
+Apply `011_product_hpp.sql` before starting the new API. It is retained because it has already been applied locally and preserves version compatibility; no existing cost amounts are changed. The product editor does not manage HPP.

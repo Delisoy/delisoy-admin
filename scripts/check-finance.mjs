@@ -6,12 +6,12 @@ async (page) => {
   const table = name => page.getByRole('table', { name, exact: true });
   const dialog = () => page.getByRole('dialog');
   const eventId = 'b8f15727-afbc-4578-8709-7d56af8c85b2';
-  const item = { key: '["Product","classic-soy-milk"]', name: 'Classic Soy Milk', kind: 'Product', product: null };
+  const item = { key: '["Product","classic-soy-milk"]', name: 'Classic Soy Milk', kind: 'Product', price: 15000 };
   const broth = { key: '["Broth","tang-yuan-soy-bowl","soy-milk"]', name: 'Soy Milk Broth', kind: 'Broth', product: 'Tangyuan Bowl' };
   const filling = { key: '["Filling","tang-yuan-soy-bowl","peanut"]', name: 'Included Peanut Filling', kind: 'Filling', product: 'Tangyuan Bowl' };
   const bowl = { key: '["Product","tang-yuan-soy-bowl"]', name: 'Tangyuan Bowl', kind: 'Product', product: null, options: [broth.key, filling.key] };
-  const addon = { key: '["Add-on","extra-peanut"]', name: 'Extra Peanut Tangyuan', kind: 'Add-on', product: null };
-  const settings = { targets: [item, bowl, broth, filling, addon], versions: [{ id: 'bowl-cost', key: bowl.key, effectiveOn: '2026-11-21', amount: 15300, included: bowl.options, evidence: 'Fixture bundle' }], events: [{ id: eventId, name: 'Campus Bazaar', day: '2026-11-21', active: true }], references: [{ name: item.name, key: item.key, amount: 9100 }, { name: 'Complete Dessert Bowl', key: null, amount: 14050 }] };
+  const addon = { key: '["Add-on","extra-peanut"]', name: 'Extra Peanut Tangyuan', kind: 'Add-on', price: 5000, portion: '1 pc' };
+  const settings = { targets: [item, { ...bowl, price: 25000, defaultIncluded: bowl.options }, addon], revisions: {}, versions: [{ id: 'bowl-cost', key: bowl.key, effectiveOn: '2026-11-21', amount: 15300, included: bowl.options, evidence: 'Fixture bundle' }], events: [{ id: eventId, name: 'Campus Bazaar', day: '2026-11-21', active: true }], references: [] };
   const day = '2026-11-21';
   const expenses = [{ id: 'expense-1', eventId, day, category: 'Booth rental', description: 'Booth rent', amount: 15000, notes: '', revision: 1 }];
   const requests = [];
@@ -52,7 +52,7 @@ async (page) => {
     }
     if (!path.startsWith('/api/admin/finance/')) return data([]);
     const body = request.postDataJSON();
-    if (path.endsWith('/hpp')) { settings.versions.unshift({ id: 'v1', ...body }); return data({}, 201); }
+    if (path.endsWith('/hpp')) { const id = crypto.randomUUID(); settings.versions.unshift({ id, ...body }); settings.revisions[body.key] = id; assert(!('evidence' in body), 'HPP must not require evidence'); return data({}, 201); }
     if (path.endsWith('/expenses')) { expenses.push({ ...body, id: 'expense-new', revision: 1 }); return data({}, 201); }
     if (path.includes('/expenses/')) {
       const index = expenses.findIndex(x => path.endsWith(x.id));
@@ -68,6 +68,14 @@ async (page) => {
     await page.setViewportSize({ width, height });
     await page.goto(`${base}/analytics?view=finance`);
     await page.getByRole('heading', { name: 'Financial Overview' }).waitFor();
+    const legend = page.getByRole('list', { name: 'Chart legend' });
+    await legend.waitFor();
+    assert(await legend.getByRole('listitem').count() === 4, 'Four labeled chart series');
+    assert(await legend.evaluate(el => [...el.querySelectorAll('li')].every(item => {
+      const sample = item.querySelector('line');
+      const plotted = el.closest('figure').querySelector(`g[data-series="${item.dataset.series}"] line`);
+      return sample && plotted && getComputedStyle(sample).stroke === getComputedStyle(plotted).stroke && getComputedStyle(sample).strokeDasharray === getComputedStyle(plotted).strokeDasharray;
+    })), 'Legend colors and dash patterns match chart lines');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Horizontal page overflow at ${width}px`);
     assert(await anchor('Financial Analytics').getAttribute('aria-current') === 'page', 'Current tab');
     if (width === 1440 || width === 390) {
@@ -87,26 +95,35 @@ async (page) => {
   await page.getByLabel('Order scope').selectOption('picked-up');
   await page.getByText('1 paid pickups', { exact: true }).waitFor();
   assert(requests.some(q => q.includes('mode=picked-up')), 'Picked-up mode reaches backend');
-  await table('Master HPP').getByRole('rowheader', { name: addon.name }).waitFor();
-  assert(await table('Master HPP').getByRole('rowheader', { name: /Soy Milk Broth|Included Peanut Filling/ }).count() === 0, 'Bundled broth and filling are not standalone costs');
-  await button(`Add HPP version for ${bowl.name}`).click();
-  assert(await dialog().getByLabel('Soy Milk Broth').isChecked() && await dialog().getByLabel('Included Peanut Filling').isChecked(), 'Bowl editor preserves bundle settings');
-  assert(await dialog().getByLabel('Cost item').locator('option').filter({ hasText: /Soy Milk Broth|Included Peanut Filling/ }).count() === 0, 'Bundled options cannot be added as standalone costs');
-  await page.keyboard.press('Escape');
-  await page.getByText('−Rp1.000', { exact: true }).waitFor();
+  await table('Master HPP').getByText('Classic Soy Milk', { exact: true }).waitFor();
+  assert(await table('Master HPP').getByText(/Soy Milk Broth|Included Peanut Filling/).count() === 0, 'Broth and fillings are not separate HPP items');
+  await button('Edit HPP for Classic Soy Milk').click();
+  await dialog().getByLabel('HPP per selling unit (IDR)').fill('9100');
+  await button('Save HPP', dialog()).click();
+  await table('Master HPP').getByText('Rp9.100', { exact: true }).waitFor();
+  await page.getByLabel('Cost group').selectOption('Add-on');
+  await table('Master HPP').getByText('Rp5.000', { exact: true }).waitFor();
+  await button('Edit HPP for Extra Peanut Tangyuan').click();
+  await dialog().getByLabel('HPP per selling unit (IDR)').fill('3000');
+  await button('Save HPP', dialog()).click();
+  await table('Master HPP').getByText('Rp3.000', { exact: true }).waitFor();
+  await page.getByLabel('Cost group').selectOption('Product');
+  await page.getByText('−Rp1.000', { exact: true }).first().waitFor();
   await page.getByText('View daily figures', { exact: true }).click();
   await table('Daily financial figures').waitFor();
   await page.getByLabel('Sort profitability').selectOption('loss');
-  await table('Product Profitability').getByText(item.name).waitFor();
-  await table('Add-on Profitability').getByText('QQ Ball').waitFor();
+  await table('Profitability Breakdown').getByText(item.name).waitFor();
+  await table('Profitability Breakdown').getByText('QQ Ball').waitFor();
+  await page.getByRole('combobox', { name: 'Items', exact: true }).selectOption('Product');
+  await table('Profitability Breakdown').getByText('QQ Ball').waitFor({ state: 'hidden' });
+  await page.getByRole('combobox', { name: 'Items', exact: true }).selectOption('All items');
   await page.getByLabel('Reporting period').selectOption('today');
   await page.getByText('No recorded activity in this period.').waitFor();
-  await page.getByRole('heading', { name: 'No Paid Pickups in This Period' }).waitFor();
+  await page.getByText('Reporting details', { exact: true }).click();
   assert(await page.getByRole('link', { name: 'View paid orders ready for pickup' }).getAttribute('href') === '/orders?status=Ready&payment=Paid', 'Empty report points to the paid pickup queue');
   await page.getByLabel('Order scope').selectOption('all');
-  await page.getByRole('heading', { name: 'No Matching Orders in This Period' }).waitFor();
   await page.getByLabel('Reporting period').selectOption('week');
-  await table('Product Profitability').waitFor();
+  await table('Profitability Breakdown').waitFor();
   await page.getByLabel('Reporting period').selectOption('custom');
   await page.getByLabel('Start date').fill(day);
   await page.getByLabel('End date').fill(day);
@@ -116,7 +133,7 @@ async (page) => {
   });
   await page.getByLabel('Bazaar event').selectOption(eventId);
   await eventReport;
-  await table('Product Profitability').waitFor();
+  await table('Profitability Breakdown').waitFor();
   assert(requests.some(q => q.includes(`from=${day}&to=${day}`) && q.includes(eventId)), 'Date and event reach the backend together');
   async function readCsv(trigger, filename) {
     const file = page.waitForEvent('download');
@@ -130,11 +147,14 @@ async (page) => {
   }
   const sectionExport = name => page.getByRole('heading', { name, exact: true }).locator('..').getByRole('button', { name: 'Export CSV' });
   assert((await readCsv(button('Export summary'), 'financial-summary')).includes('"Estimated Net Profit","-1000"'), 'Summary CSV uses server profit');
-  assert((await readCsv(sectionExport('Product Profitability'), 'product-profitability')).includes('"Classic Soy Milk","2","29000"'), 'Product CSV uses server values');
-  assert((await readCsv(sectionExport('Add-on Profitability'), 'add-on-profitability')).includes('"QQ Ball","1","4000"'), 'Add-on CSV uses server values');
+  assert((await readCsv(sectionExport('Profitability Breakdown'), 'profitability')).includes('"Classic Soy Milk","2","29000"'), 'Profitability CSV uses server values');
+  await page.getByRole('combobox', { name: 'Items', exact: true }).selectOption('Add-on');
+  assert((await readCsv(sectionExport('Profitability Breakdown'), 'profitability')).includes('"QQ Ball","1","4000"'), 'Add-on CSV uses server values');
   await button('Confirm coverage').click();
   await dialog().getByRole('checkbox').check();
   await button('Confirm coverage', dialog()).click();
+  const details = page.locator('details').filter({ has: page.getByText('Reporting details', { exact: true }) }).first();
+  if (!(await details.getAttribute('open'))) await page.getByText('Reporting details', { exact: true }).click();
   await page.getByText('Expense records reviewed for this period.').waitFor();
   await button('Add expense').click();
   await dialog().getByLabel('Expense date').fill(day);
@@ -157,12 +177,6 @@ async (page) => {
   await button('Delete Local delivery').click();
   await button('Delete expense', dialog()).click();
   await table('Operating expenses').waitFor({ state: 'hidden' });
-  await page.getByText('Spreadsheet reference costs (not approved)', { exact: true }).click();
-  await button('Review reference for Classic Soy Milk').click();
-  assert(await dialog().getByLabel('HPP per selling unit (IDR)').inputValue() === '9100', 'Reference is presented for review');
-  await dialog().getByLabel('Cost source or evidence').fill('Fixture invoice');
-  await button('Save record', dialog()).click();
-  await table('Master HPP').getByText('Rp9.100', { exact: true }).waitFor();
   fail = true;
   await button('Refresh').click();
   await page.getByRole('alert').filter({ hasText: 'Fixture report unavailable.' }).waitFor();
@@ -172,5 +186,5 @@ async (page) => {
   await anchor('Preparation Planner').click();
   await page.getByRole('heading', { name: 'Preparation Requirements', exact: true }).waitFor();
   assert(errors.length === 0, errors.join(', '));
-  return 'Finance fixture checks passed: 320–1440px, tabs, financial periods/events, negative and empty views, daily figures, HPP reference, expense CRUD and coverage, CSV, and error handling.';
+  return 'Finance passed: 320–1440px, product/add-on Master HPP, catalog selling prices, evidence-free cost saves, filters, profitability CSV, expenses, and Sales/Preparation regression.';
 }
