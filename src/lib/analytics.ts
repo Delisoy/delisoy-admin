@@ -36,6 +36,7 @@ export function analyticsWindow(filters: Pick<AnalyticsFilters, 'range' | 'from'
 const selectionSchema = z.object({
   toppings: z.array(z.string().min(1)).optional(),
   fillings: z.array(z.object({ id: z.string().min(1), quantity: z.number().int().min(1).max(20) })).optional(),
+  unassignedFillings: z.number().int().min(1).max(20).optional(),
   baseId: z.string().optional(),
   brothId: z.string().optional(),
   temperature: z.enum(['Warm', 'Cold']).optional(),
@@ -52,7 +53,7 @@ const add = (qty: ReturnType<typeof tally>, stage: Stage, count: number) => {
 
 export type DemandRow = ReturnType<typeof tally> & { id: string; name: string; orderCount: number };
 const demand = (id: string, name: string): DemandRow => ({ id, name, orderCount: 0, ...tally() });
-type ComponentKind = 'Add-on' | 'Included filling' | 'Base' | 'Broth';
+type ComponentKind = 'Add-on' | 'Included filling' | 'Unassigned filling' | 'Base' | 'Broth';
 type ComponentRow = DemandRow & { kind: ComponentKind; unit: string };
 type ProductRow = DemandRow & { revenue: number; breakdown: Map<string, ComponentRow> };
 export const byDemand = (a: DemandRow, b: DemandRow) => b.total - a.total || a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
@@ -105,12 +106,13 @@ export function summarizeAnalytics(orders: readonly Order[], catalog: readonly C
       summary.productUnits += line.quantity;
       const selection = selectionSchema.safeParse(line.selection);
       const savedFillings = selection.data?.fillings;
+      const unassigned = line.productId === tangyuanId && selection.data?.unassignedFillings === 3 && !savedFillings?.length;
       const incompleteFillings = line.productId === tangyuanId && (
-        !savedFillings || new Set(savedFillings.map(({ id }) => id)).size !== savedFillings.length ||
+        selection.data?.unassignedFillings !== undefined || !savedFillings || new Set(savedFillings.map(({ id }) => id)).size !== savedFillings.length ||
         savedFillings.reduce((sum, entry) => sum + entry.quantity, 0) !== 3
       );
-      if (incompleteFillings) tangyuanMissing += line.quantity;
-      if (!selection.success || (!selection.data.toppings && !selection.data.fillings)) {
+      if (incompleteFillings && !unassigned) tangyuanMissing += line.quantity;
+      if (!selection.success || (!unassigned && !selection.data.toppings && !selection.data.fillings)) {
         summary.missingSelections++;
         if (!selection.success) continue;
       }
@@ -138,12 +140,13 @@ export function summarizeAnalytics(orders: readonly Order[], catalog: readonly C
       const fillingQuantities = new Map<string, number>();
       for (const { id, quantity } of incompleteFillings ? [] : (fillings ?? [])) fillingQuantities.set(id, (fillingQuantities.get(id) ?? 0) + quantity);
       for (const [id, quantity] of fillingQuantities) record('Included filling', id, options?.includedFillings?.choices.find(choice => choice.id === id)?.name ?? id, quantity * line.quantity, 'pieces');
+      if (unassigned) record('Unassigned filling', 'unassigned', 'Unassigned fillings', 3 * line.quantity, 'pieces');
       if (baseId) record('Base', baseId, options?.bases.find(choice => choice.id === baseId)?.name ?? baseId, line.quantity, 'selections');
       if (brothId) record('Broth', `${brothId}:${temperature ?? ''}`, [options?.broths?.find(choice => choice.id === brothId)?.name ?? brothId, temperature].filter(Boolean).join(' · '), line.quantity, 'selections');
     }
     for (const row of counted) row.orderCount++;
   }
-  const tangyuanFillings = [...(products.get(tangyuanId)?.breakdown.values() ?? [])].filter(row => row.kind === 'Included filling');
+  const tangyuanFillings = [...(products.get(tangyuanId)?.breakdown.values() ?? [])].filter(row => row.kind === 'Included filling' || row.kind === 'Unassigned filling');
   return { summary, products: [...products.values()], addons: [...components.values()].filter(row => row.kind === 'Add-on'), tangyuanFillings, tangyuanMissing };
 }
 

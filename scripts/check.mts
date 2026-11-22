@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { catalogProductSchema, fixedTangyuanFillings, needsFillingReview, newProduct, seedCatalog } from '../src/lib/catalog.ts';
+import { catalogProductSchema, needsFillingReview, newProduct, seedCatalog } from '../src/lib/catalog.ts';
 import { advanceOrders, eligibleStage, filterOrders, matchesView, orderListHref, pageSize, parsePage, readOrderFilters, sortOrders } from '../src/lib/orders.ts';
 import { seedWorkspace } from '../src/lib/workspace.ts';
 import { analyticsWindow, csvText, readAnalyticsFilters, summarizeAnalytics } from '../src/lib/analytics.ts';
@@ -23,10 +23,10 @@ assert(!catalogProductSchema.safeParse({ ...product, customization: { ...product
 assert(!catalogProductSchema.safeParse({ ...product, customization: { ...product.customization, broths: [option('soy-milk', 1000)] } }).success);
 assert(!catalogProductSchema.safeParse({ ...product, customization: { ...product.customization, includedFillings: { ...product.customization.includedFillings, requiredTotal: 4 } } }).success);
 const fixedBowl = catalogProductSchema.parse({ ...product, customization: { ...product.customization, includedFillings: { ...product.customization.includedFillings, mode: 'fixed' } } });
-const fixedMix = fixedTangyuanFillings(fixedBowl)!;
-assert.deepEqual(fixedMix.map(({ id, quantity }) => [id, quantity]), [['black-sesame', 1], ['peanut', 1], ['red-bean', 1]]);
-assert.equal(needsFillingReview(fixedBowl, [{ id: 'black-sesame', quantity: 3 }]), true);
-assert.equal(needsFillingReview(fixedBowl, [...fixedMix].reverse()), false);
+const fixedMix = ['black-sesame', 'peanut', 'red-bean'].map(id => ({ id, quantity: 1 }));
+assert.equal(needsFillingReview(fixedBowl, { fillings: fixedMix }), true);
+assert.equal(needsFillingReview(fixedBowl, { unassignedFillings: 3 }), false);
+assert.equal(needsFillingReview(catalogProductSchema.parse(product), { unassignedFillings: 3 }), true);
 assert(!catalogProductSchema.safeParse({ ...fixedBowl, id: 'other-product' }).success);
 assert(!catalogProductSchema.safeParse({ ...fixedBowl, customization: { ...fixedBowl.customization, includedFillings: { ...fixedBowl.customization.includedFillings, choices: [option('black-sesame')] } } }).success);
 console.log('Catalog form checks passed: empty draft, per-product options, image reference, free broth, and three included pieces.');
@@ -98,6 +98,8 @@ const bowls = [
   { ...first, items: [customMix, customMix, { ...customMix, id: 'other-product', productId: 'other-bowl' }] },
   { ...first, id: 'ready-fixed', status: 'Ready' as const, source: 'Cashier' as const, items: [fixedMixLine] },
   { ...first, id: 'picked-up-fixed', status: 'Completed' as const, items: [fixedMixLine] },
+  { ...first, id: 'unassigned-prep', status: 'Preparing' as const, items: [{ ...first.items[0], selection: { unassignedFillings: 3 } }] },
+  { ...first, id: 'unassigned-ready', status: 'Ready' as const, items: [{ ...first.items[1], selection: { unassignedFillings: 3 } }] },
   { ...first, id: 'unrecorded', items: [
     { ...first.items[0], selection: undefined },
     { ...first.items[1], selection: { fillings: [{ id: 'red-bean', quantity: 1 }] } },
@@ -107,7 +109,7 @@ const bowls = [
 ];
 const fillingCounts = (report: ReturnType<typeof summarizeAnalytics>) => report.tangyuanFillings.map(row => [row.name, row.total, row.remaining]).sort();
 const bowlReport = summarizeAnalytics(bowls, [fixedBowl], 'All', window);
-assert.deepEqual(fillingCounts(bowlReport), [['black-sesame', 4, 0], ['peanut', 4, 0], ['red-bean', 10, 6]]);
+assert.deepEqual(fillingCounts(bowlReport), [['Unassigned fillings', 9, 6], ['black-sesame', 4, 0], ['peanut', 4, 0], ['red-bean', 10, 6]]);
 assert.equal(bowlReport.tangyuanMissing, 4);
 const cashierBowls = summarizeAnalytics(bowls, [fixedBowl], 'Cashier', window);
 assert.deepEqual(fillingCounts(cashierBowls), [['black-sesame', 2, 0], ['peanut', 2, 0], ['red-bean', 2, 0]]);

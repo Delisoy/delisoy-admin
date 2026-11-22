@@ -17,20 +17,14 @@ export const productCategories = ["Soy Drinks", "Soy Desserts", "Soy Milk", "Soy
 export const tangyuanId = 'tang-yuan-soy-bowl';
 export const tangyuanFillingIds: readonly string[] = ['black-sesame', 'peanut', 'red-bean'];
 
-export function fixedTangyuanFillings(product?: CatalogProduct) {
-  return product?.customization.includedFillings?.mode === 'fixed'
-    ? tangyuanFillingIds.map(id => ({ id, quantity: 1 }))
-    : undefined;
-}
+export const randomFillingNotice = 'Fillings are picked at random based on availability: Black Sesame, Peanut, or Red Bean.';
 
-export function needsFillingReview(product: CatalogProduct | undefined, fillings?: { id: string; quantity: number }[]) {
-  const fixed = fixedTangyuanFillings(product);
-  return !!fixed && (fillings?.length !== fixed.length || !fixed.every(({ id }) => fillings.some(entry => entry.id === id && entry.quantity === 1)));
-}
-
-export function describeFixedFillings(product: CatalogProduct) {
-  const choices = product.customization.includedFillings?.choices;
-  return tangyuanFillingIds.map(id => `1 ${choices?.find(choice => choice.id === id)?.name ?? id}`).join(', ');
+export function needsFillingReview(product: CatalogProduct | undefined, selection?: { fillings?: { id: string; quantity: number }[]; unassignedFillings?: number }) {
+  if (!product) return false;
+  const group = product.customization.includedFillings;
+  return group?.mode === 'fixed'
+    ? selection?.unassignedFillings !== group.requiredTotal || !!selection?.fillings?.length
+    : selection?.unassignedFillings !== undefined;
 }
 export const catalogProductSchema = z
   .object({
@@ -116,8 +110,8 @@ export const catalogProductSchema = z
     if ([...(broths ?? []), ...(includedFillings?.choices ?? [])].some(({ price }) => price !== 0)) fail('customization', 'Included options must be free.');
     if (p.id === tangyuanId) {
       if (includedFillings?.requiredTotal !== 3) fail('customization', 'Tangyuan Bowl must include exactly 3 pieces.');
-      else if (!tangyuanFillingIds.every(id => includedFillings.choices.some(choice => choice.id === id))) fail('customization', 'Keep Black Sesame, Peanut, and Red Bean for the fixed Tangyuan mix.');
-    } else if (includedFillings?.mode === 'fixed') fail('customization', 'The fixed mix is only available for Tangyuan Bowl.');
+      else if (!tangyuanFillingIds.every(id => includedFillings.choices.some(choice => choice.id === id))) fail('customization', 'Keep Black Sesame, Peanut, and Red Bean for random filling selection.');
+    } else if (includedFillings?.mode === 'fixed') fail('customization', 'Random filling selection is only available for Tangyuan Bowl.');
   });
 export type CatalogProduct = z.infer<typeof catalogProductSchema>;
 export function newProduct(): CatalogProduct {

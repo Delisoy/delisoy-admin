@@ -3,7 +3,7 @@ import { ChevronDown, Plus } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   catalogProductSchema,
-  describeFixedFillings,
+  randomFillingNotice,
   iceOptions,
   productCategories,
   tangyuanFillingIds,
@@ -213,7 +213,7 @@ export function ProductEditor({
           </div>
           {optionIssues.map(issue => <p key={`${issue.path.join('.')}:${issue.message}`} className="mt-2 text-xs text-error">{issue.message}</p>)}
            {kind === 'filling' && isTangyuan && tangyuanFillingIds.includes(option.id)
-             ? <p className="mt-3 text-xs text-muted">Part of the fixed Tangyuan mix.</p>
+             ? <p className="mt-3 text-xs text-muted">One of the standard Tangyuan flavors.</p>
              : <button type="button" className={`${button} mt-3 cursor-pointer`} aria-label={`Remove ${option.name || label}`} onClick={() => updateOptions(kind, (list) => list.filter(({ id }) => id !== option.id))}>Remove {label}</button>}
           </div>
         </div>;
@@ -557,7 +557,7 @@ export function ProductEditor({
             Allow customers to choose fillings
           </label>
           <p id={`${formId}-filling-mode-help`} className="text-sm text-muted">
-            {includedFillings.mode === 'fixed' ? `Fixed mix per bowl: ${describeFixedFillings(draft)}.` : 'Customers choose exactly 3 pieces per bowl. They can mix or repeat flavors.'}
+            {includedFillings.mode === 'fixed' ? randomFillingNotice : 'Customers choose exactly 3 pieces per bowl. They can mix or repeat flavors.'}
           </p>
         </> : !isTangyuan && <label className="flex min-h-11 items-center gap-3 text-sm">
           <input type="checkbox" className="size-5 accent-primary" checked={!!includedFillings}

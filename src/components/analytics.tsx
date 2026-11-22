@@ -200,7 +200,7 @@ function OperationalAnalytics({ workspace, ready, error, updatedAt, refreshing, 
     {report && summary && <>
       {isTangyuan && <section className={styles.prep} aria-labelledby="tangyuan-heading">
         <div className={styles.prepIntro}>
-          <div><h2 id="tangyuan-heading">Pieces by flavor</h2><p>Total ordered includes all paid, non-cancelled orders. Still to prepare counts only received and preparing orders.</p></div>
+          <div><h2 id="tangyuan-heading">Tangyuan filling counts</h2><p>Total ordered includes all paid, non-cancelled orders. Still to prepare counts only received and preparing orders. Unassigned fillings are picked by the kitchen based on stock.</p></div>
         </div>
         <div className={styles.prepBody}>
           <DataTable name="Tangyuan filling counts" itemLabel="Filling" rows={fillings} columns={fillingColumns} initialSort="remaining" empty={query && report.tangyuanFillings.length ? 'No fillings match this search.' : 'No recorded fillings match these dates and sources.'} />

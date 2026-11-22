@@ -33,7 +33,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "@/lib/api";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { products } from "@/data/products";
-import { describeFixedFillings, fixedTangyuanFillings, needsFillingReview, newProduct, type CatalogProduct } from '@/lib/catalog';
+import { needsFillingReview, newProduct, randomFillingNotice, type CatalogProduct } from '@/lib/catalog';
 import { ProductEditor } from "./product-editor";
 import { OptionChips } from "./option-chips";
 import { SidebarAccount } from "./auth-gate";
@@ -1390,7 +1390,7 @@ function POS({ onNotice }: { onNotice: (message: string) => void }) {
   const count = cart.reduce((sum, line) => sum + line.quantity, 0);
   const canAdd = !unconfirmed && cart.length < 50;
   const unavailable = cart.some(line => workspace.unavailable.includes(line.productId) || !catalog.some(p => p.id === line.productId));
-  const needsReview = (line: Line) => needsFillingReview(catalog.find(p => p.id === line.productId), (line.selection as PosSelection | undefined)?.fillings);
+  const needsReview = (line: Line) => needsFillingReview(catalog.find(p => p.id === line.productId), line.selection as PosSelection | undefined);
   const qrisImage = workspace.event.qrisImage;
   const payable = !!(open && cart.length && total.total > 0 && total.total <= 2147483647 && qrisImage && !storageError && !unavailable && !cart.some(needsReview));
   const nameError = name.trim().length < 2 ? 'Enter a customer name (at least 2 characters).' : '';
@@ -1625,7 +1625,7 @@ function Stepper({ label, quantity, min, max, onChange }: { label: string; quant
   </div>;
 }
 
-type PosSelection = { baseId?: string; brothId?: string; fillings?: { id: string; quantity: number }[]; temperature?: 'Cold' | 'Warm'; sweetness?: number; ice?: string; toppings?: string[]; note?: string };
+type PosSelection = { baseId?: string; brothId?: string; fillings?: { id: string; quantity: number }[]; unassignedFillings?: number; temperature?: 'Cold' | 'Warm'; sweetness?: number; ice?: string; toppings?: string[]; note?: string };
 
 function Customize({
   product,
@@ -1662,8 +1662,8 @@ function Customize({
   const choices = product.customization.toppings;
   const broths = product.customization.broths ?? [];
   const group = product.customization.includedFillings;
-  const fixed = fixedTangyuanFillings(product);
-  const selectedFillings = fixed ?? (group?.choices ?? []).flatMap(({ id }) => fillings[id] > 0 ? [{ id, quantity: fillings[id] }] : []);
+  const unassignedFillings = group?.mode === 'fixed' ? group.requiredTotal : undefined;
+  const selectedFillings = unassignedFillings ? [] : (group?.choices ?? []).flatMap(({ id }) => fillings[id] > 0 ? [{ id, quantity: fillings[id] }] : []);
   const filled = selectedFillings.reduce((sum, item) => sum + item.quantity, 0);
   const selectedChoices = choices.filter(t => selected.includes(t.id));
   const allowedTemperatures = product.temperatures ?? ['Cold', 'Warm'];
@@ -1672,7 +1672,7 @@ function Customize({
   const validation = unavailable ? 'This product is no longer available.'
     : product.customization.bases.length && !baseChoice ? 'Choose a base.'
     : broths.length && !brothChoice ? 'Choose a broth.'
-    : group && filled !== group.requiredTotal ? `Choose exactly ${group.requiredTotal} fillings.`
+    : group && !unassignedFillings && filled !== group.requiredTotal ? `Choose exactly ${group.requiredTotal} fillings.`
     : selectedChoices.length > product.maxToppings ? 'Remove add-ons to meet the selection limit.'
     : customizable && !allowedTemperatures.includes(temperature) ? 'Choose a temperature.'
     : customizable && product.sugarLevels.length && !product.sugarLevels.includes(Number(sweetness)) ? 'Choose a sugar level.'
@@ -1701,7 +1701,7 @@ function Customize({
             [
               baseChoice?.name,
               brothChoice?.name,
-              group && `Included: ${selectedFillings.map(({ id, quantity }) => `${quantity} × ${group.choices.find((choice) => choice.id === id)?.name}`).join(', ')}`,
+              unassignedFillings ? randomFillingNotice : group && `Included: ${selectedFillings.map(({ id, quantity }) => `${quantity} × ${group.choices.find((choice) => choice.id === id)?.name}`).join(', ')}`,
               customizable ? temperature : "",
               customizable && product.sugarLevels.length ? `${sweetness}% sweetness` : "",
               customizable && temperature === "Cold" && product.iceLevels.length ? ice : "",
@@ -1717,7 +1717,7 @@ function Customize({
             summary,
             price,
             quantity: editing?.quantity ?? 1,
-            selection: {kind:'product',baseId:baseChoice?.id,brothId:brothChoice?.id,fillings:selectedFillings.length ? selectedFillings : undefined,temperature:customizable?temperature:undefined,sweetness:customizable&&product.sugarLevels.length?Number(sweetness):undefined,ice:customizable&&temperature==='Cold'&&product.iceLevels.length?ice:undefined,toppings:selectedChoices.map(t => t.id),note:note.trim()},
+            selection: {kind:'product',baseId:baseChoice?.id,brothId:brothChoice?.id,fillings:selectedFillings.length ? selectedFillings : undefined,unassignedFillings,temperature:customizable?temperature:undefined,sweetness:customizable&&product.sugarLevels.length?Number(sweetness):undefined,ice:customizable&&temperature==='Cold'&&product.iceLevels.length?ice:undefined,toppings:selectedChoices.map(t => t.id),note:note.trim()},
           });
         }}
       >
@@ -1739,11 +1739,9 @@ function Customize({
           </label>
         )}
         {!!broths.length && <fieldset className="min-w-0"><legend>Broth</legend><p className={posStyles.help}>Choose one, included in the price.</p><div className={posStyles.broths}>{broths.map(b => <label key={b.id} className={posStyles.choice}><input type="radio" name={`${formId}-broth`} value={b.id} checked={broth === b.id} onChange={() => setBroth(b.id)} />{b.image && <Image src={b.image} alt="" width={32} height={32} unoptimized /> }<span className="wrap-anywhere">{b.name}</span></label>)}</div></fieldset>}
-        {fixed && <div className="text-sm">
-          <p><strong>Included per bowl:</strong> {describeFixedFillings(product)}.</p>
-          {editing && needsFillingReview(product, initial?.fillings) && <p role="status" className="mt-1 text-error">Save this item to accept the fixed mix.</p>}
-        </div>}
-        {group && !fixed && <fieldset className="min-w-0"><legend>{group.label}</legend><p role="status" className={posStyles.help}>{filled} of {group.requiredTotal} included fillings selected</p>
+        {unassignedFillings && <p className="text-sm">{randomFillingNotice}</p>}
+        {editing && needsFillingReview(product, initial) && <p role="status" className="text-sm text-error">{unassignedFillings ? 'Save this item to accept randomly picked fillings.' : 'Choose the fillings before saving.'}</p>}
+        {group && !unassignedFillings && <fieldset className="min-w-0"><legend>{group.label}</legend><p role="status" className={posStyles.help}>{filled} of {group.requiredTotal} included fillings selected</p>
           {group.choices.map(({ id, name, image }) => <div key={id} className={posStyles.filling}><span className="flex min-w-0 items-center gap-2 wrap-anywhere">{image && <Image src={image} alt="" width={32} height={32} unoptimized />}{name}</span><Stepper label={name} quantity={fillings[id] ?? 0} min={0} max={(fillings[id] ?? 0) + Math.max(0, group.requiredTotal - filled)} onChange={quantity => setFillings(current => ({ ...current, [id]: quantity }))} /></div>)}
         </fieldset>}
         {customizable && (
