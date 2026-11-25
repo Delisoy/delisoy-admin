@@ -6,6 +6,7 @@ node_modules/
 scripts/*
 !scripts/check.mts
 !scripts/check-orders.mjs
+!scripts/check-order-correction.mjs
 !scripts/check-analytics.mjs
 !scripts/check-finance.mjs
 !scripts/check-products.mjs

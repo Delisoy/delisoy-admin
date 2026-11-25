@@ -20,6 +20,7 @@ Open http://localhost:3002.
 - `/analytics?view=finance`: overview, unified product/add-on profitability, Master HPP, operating expenses, and financial trends. Requires the matching API release and migrations through `011_product_hpp.sql`.
 - `/orders`: status counts, search and filters, 10 orders per page, export all orders to CSV, and open individual details. Use the table to advance paid orders through Received, Preparing, Ready for pickup, and Picked up. Selection stays on the current page and is limited to one fulfillment stage. Pickup requires confirmation.
 - `/orders/[id]`: review QRIS proof, advance fulfillment, cancel with a reason, or restore a cancelled order. Set `CUSTOMER_SITE_URL` if re-upload links should point to a customer site other than `https://delisoy.shop`.
+- **Edit order** under **Items and total** removes mistaken, originally priced add-ons from one eligible QRIS order line at any fulfillment stage. For picked-up orders, remove only add-ons not handed over. Pickup time, rewards already granted, and original costs for retained items stay on record. Cancelled orders stay cancelled. If payment or proof is on record, match the merchant amount to the corrected total. The edit never charges or refunds money. Review the change under **Order edit history**. Requires the API and `013_order_corrections.sql`.
 - `/pos`: product customization, Build Your Bowl, quantity controls, customer details, order creation.
 - The old `/preparation` URL redirects to `/orders`. The active queue starts with orders awaiting QRIS verification. Open **Review payment** and match the proof against the merchant transaction before recording payment. Uploads do not approve themselves, and the table cannot approve payment or cancel orders in bulk.
 - `/products`: add/edit product details, prices, images, allowed sugar/ice levels and defaults, default temperature/base, topping choices and limits, visibility, and availability. POS reads saved configuration.
@@ -64,5 +65,7 @@ With the dev server running, execute `scripts/check-orders.mjs` via Playwright M
 Run `scripts/check-analytics.mjs` the same way for the prep report, filters, CSV, print media, and layout from 320 to 1440px. It intercepts API requests and does not write to the database.
 
 Run `scripts/check-finance.mjs` for the finance tab, date and event filters, HPP approval, expenses, exports, and responsive layout. API fixtures are isolated in the browser. The API repository also provides `pnpm run test:finance` for a disposable PostgreSQL database.
+
+With `pnpm exec next dev --port 3109`, run `scripts/check-order-correction.mjs` through Playwright MCP. It intercepts all API requests. The API's `pnpm run test:order-correction` exercises the same correction against a migrated disposable PostgreSQL database supplied via `TEST_DATABASE_URL`.
 
 Apply `011_product_hpp.sql` before starting the new API. It is retained because it has already been applied locally and preserves version compatibility; no existing cost amounts are changed. The product editor does not manage HPP.

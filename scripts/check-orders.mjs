@@ -33,6 +33,7 @@ async (page) => {
       if (path === '/api/event') return success(event);
       if (path === '/api/admin/orders') return failList ? fail(503, 'Fixture connection failed.') : success(orders);
       if (action === 'payment-proof') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><text y="20">Fixture proof</text></svg>' });
+      if (action === 'correction') return success({ blocked: 'No add-ons with confirmed original prices can be removed from this order.', history: [], lines: [] });
       if (order) {
         if (failures.get(id) === 'before') order.status = 'Preparing';
         return success(order);

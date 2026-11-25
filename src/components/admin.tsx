@@ -43,6 +43,7 @@ import { paymentState } from '@/lib/orders';
 import { Orders, OrdersLoading } from './orders';
 import { Analytics } from './analytics';
 import { Modal } from './modal';
+import { OrderCorrection } from './order-correction';
 import orderStyles from './orders.module.css';
 import posStyles from './pos.module.css';
 import {
@@ -753,6 +754,11 @@ function OrderDetail({ order, path, customerOrigin }: { order: Order; path: stri
   const proofUrl = order.paymentProof
     ? `/api/admin/orders/${encodeURIComponent(order.id)}/payment-proof?v=${encodeURIComponent(order.paymentProof.uploadedAt)}`
     : "";
+  async function refreshOrder(updated: Order) {
+    await client.cancelQueries({ queryKey: ['admin-order', order.id], exact: true });
+    client.setQueryData(['admin-order', order.id], updated);
+    void client.invalidateQueries({ queryKey: ['workspace'] });
+  }
   async function change(suffix: string, body: unknown, message: string, method = 'PATCH') {
     if (lock.current) return;
     lock.current = true;
@@ -761,9 +767,7 @@ function OrderDetail({ order, path, customerOrigin }: { order: Order; path: stri
     setNotice('');
     try {
       const updated = await fetchOrder(`${path}/${suffix}`, method, body);
-      await client.cancelQueries({ queryKey: ['admin-order', order.id], exact: true });
-      client.setQueryData(['admin-order', order.id], updated);
-      void client.invalidateQueries({ queryKey: ['workspace'] });
+      await refreshOrder(updated);
       setNotice(message);
       return updated;
     } catch (error) {
@@ -878,10 +882,19 @@ function OrderDetail({ order, path, customerOrigin }: { order: Order; path: stri
           </p>
         ))}
       </div>
-      <p className="mt-4 flex justify-between text-lg font-semibold">
-        <span>Total</span>
-        <span>{money(total.total)}</span>
-      </p>
+       <p className="mt-4 flex justify-between text-lg font-semibold">
+         <span>Total</span>
+         <span>{money(total.total)}</span>
+       </p>
+       {order.method === 'QRIS' && <OrderCorrection order={order} path={path} disabled={saving}
+         onReload={() => client.refetchQueries({ queryKey: ['admin-order', order.id], exact: true }, { throwOnError: true })}
+         onSaved={async updated => {
+           await refreshOrder(updated);
+           setActionError('');
+           setNotice('');
+           void client.invalidateQueries({ queryKey: ['order-correction', order.id] });
+           void client.invalidateQueries({ queryKey: ['finance'] });
+         }} />}
       </section>
       <section className={`${panel} order-first min-w-0 p-4 xl:col-start-2 xl:row-start-1 sm:p-5`}>
         <h2 className="mb-3 font-editorial text-xl">Payment and fulfillment</h2>
