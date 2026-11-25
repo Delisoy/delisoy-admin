@@ -11,7 +11,7 @@ async (page) => {
   const filling = { key: '["Filling","tang-yuan-soy-bowl","peanut"]', name: 'Included Peanut Filling', kind: 'Filling', product: 'Tangyuan Bowl' };
   const bowl = { key: '["Product","tang-yuan-soy-bowl"]', name: 'Tangyuan Bowl', kind: 'Product', product: null, options: [broth.key, filling.key] };
   const addon = { key: '["Add-on","extra-peanut"]', name: 'Extra Peanut Tangyuan', kind: 'Add-on', price: 5000, portion: '1 pc' };
-  const settings = { targets: [item, { ...bowl, price: 25000, defaultIncluded: bowl.options }, addon], revisions: {}, versions: [{ id: 'bowl-cost', key: bowl.key, effectiveOn: '2026-11-21', amount: 15300, included: bowl.options, evidence: 'Fixture bundle' }], events: [{ id: eventId, name: 'Campus Bazaar', day: '2026-11-21', active: true }], references: [] };
+  const settings = { targets: [item, { ...bowl, price: 25000, defaultIncluded: bowl.options }, addon], revisions: { [item.key]: 'soy-cost' }, versions: [{ id: 'bowl-cost', key: bowl.key, amount: 15300, included: bowl.options, evidence: 'Fixture bundle' }, { id: 'soy-cost', key: item.key, amount: 9100, included: [] }], events: [{ id: eventId, name: 'Campus Bazaar', day: '2026-11-21', active: true }], references: [] };
   const day = '2026-11-21';
   const expenses = [{ id: 'expense-1', eventId, day, category: 'Booth rental', description: 'Booth rent', amount: 15000, notes: '', revision: 1 }];
   const requests = [];
@@ -39,20 +39,22 @@ async (page) => {
       const outstanding = scoped.reduce((sum, x) => sum + x.amount, 0);
       const gross = include ? mode === 'awaiting-verification' ? 16000 : mode === 'verified-awaiting-pickup' ? 30000 : 45000 : 0;
       const discounts = include ? 1000 : 0;
-      const hpp = include ? 30000 : 0;
+      const soyHpp = 2 * settings.versions.find(x => x.key === item.key).amount;
+      const hpp = include ? 11800 + soyHpp : 0;
       const netRevenue = gross - discounts;
-      const summary = { gross, discounts, adjustments: 0, packaging: 0, tax: 0, delivery: 0, netRevenue, knownHpp: hpp, hpp, grossProfit: netRevenue - hpp, expenses: outstanding, netProfit: netRevenue - hpp - outstanding, margin: gross ? -2.27 : null };
-      const rows = include ? [{ key: item.key, name: item.name, kind: 'Product', units: 2, netRevenue: 29000, hpp: 18200, grossProfit: 10800, margin: 37.24 }, { key: 'addon', name: 'QQ Ball', kind: 'Add-on', units: 1, netRevenue: 4000, hpp: 1350, grossProfit: 2650, margin: 66.25 }] : [];
+      const netProfit = netRevenue - hpp - outstanding;
+      const summary = { gross, discounts, adjustments: 0, packaging: 0, tax: 0, delivery: 0, netRevenue, knownHpp: hpp, hpp, grossProfit: netRevenue - hpp, expenses: outstanding, netProfit, margin: netRevenue ? Math.round(netProfit / netRevenue * 10000) / 100 : null };
+      const rows = include ? [{ key: item.key, name: item.name, kind: 'Product', units: 2, netRevenue: 29000, hpp: soyHpp, grossProfit: 29000 - soyHpp, margin: Math.round((29000 - soyHpp) / 29000 * 10000) / 100 }, { key: 'addon', name: 'QQ Ball', kind: 'Add-on', units: 1, netRevenue: 4000, hpp: 1350, grossProfit: 2650, margin: 66.25 }] : [];
       const trend = include ? [...(url.searchParams.get('from') < day ? [{ day: '2026-11-20', ...summary, netRevenue: 0, hpp: 0, grossProfit: 0 }] : []), { day, ...summary }] : [];
       const orders = !include ? { total: 0, paid: 0, pending: 0, paidRevenue: 0, pendingRevenue: 0 }
         : mode === 'awaiting-verification' ? { total: 1, paid: 0, pending: 1, paidRevenue: 0, pendingRevenue: 15000 }
           : mode === 'verified-awaiting-pickup' ? { total: 1, paid: 1, pending: 0, paidRevenue: 29000, pendingRevenue: 0 }
             : projection ? { total: 2, paid: 1, pending: 1, paidRevenue: 29000, pendingRevenue: 15000 } : { total: 1, paid: 1, pending: 0, paidRevenue: 44000, pendingRevenue: 0 };
-      return data({ summary, orders, trend, rows, expenses: scoped, postedAdjustments: [], expenseBreakdown: scoped.map(x => ({ name: x.category, amount: x.amount })), quality: { undated: 0, paidCancellations: 0, awaitingPickup: 0, legacyLines: 0, estimatedLines: projection && include ? 1 : 0, expensesConfirmed: reviewed, unresolvedComponents: [] } });
+      return data({ summary, orders, trend, rows, expenses: scoped, postedAdjustments: [], expenseBreakdown: scoped.map(x => ({ name: x.category, amount: x.amount })), quality: { undated: 0, paidCancellations: 0, awaitingPickup: 0, legacyLines: 0, expensesConfirmed: reviewed, unresolvedComponents: [] } });
     }
     if (!path.startsWith('/api/admin/finance/')) return data([]);
     const body = request.postDataJSON();
-    if (path.endsWith('/hpp')) { const id = crypto.randomUUID(); settings.versions.unshift({ id, ...body }); settings.revisions[body.key] = id; assert(!('evidence' in body), 'HPP must not require evidence'); return data({}, 201); }
+    if (path.endsWith('/hpp')) { const id = crypto.randomUUID(); assert(!('evidence' in body || 'effectiveOn' in body), 'HPP saves without evidence or an effective date'); assert(body.expectedVersion === (settings.revisions[body.key] ?? null), 'HPP save includes the revision'); settings.versions.unshift({ id, ...body }); settings.revisions[body.key] = id; return data({}, 201); }
     if (path.endsWith('/expenses')) { expenses.push({ ...body, id: 'expense-new', revision: 1 }); return data({}, 201); }
     if (path.includes('/expenses/')) {
       const index = expenses.findIndex(x => path.endsWith(x.id));
@@ -98,9 +100,15 @@ async (page) => {
   await table('Master HPP').getByText('Classic Soy Milk', { exact: true }).waitFor();
   assert(await table('Master HPP').getByText(/Soy Milk Broth|Included Peanut Filling/).count() === 0, 'Broth and fillings are not separate HPP items');
   await button('Edit HPP for Classic Soy Milk').click();
-  await dialog().getByLabel('HPP per selling unit (IDR)').fill('9100');
+  assert(await dialog().locator('input[type="date"]').count() === 0, 'There is no effective-date field');
+  await dialog().getByLabel('HPP per selling unit (IDR)').fill('8000');
+  await page.keyboard.press('Escape');
+  assert(await button('Edit HPP for Classic Soy Milk').evaluate(el => el === document.activeElement), 'Escape closes the HPP dialog and returns focus');
+  await page.keyboard.press('Enter');
+  await dialog().getByLabel('HPP per selling unit (IDR)').fill('8000');
   await button('Save HPP', dialog()).click();
-  await table('Master HPP').getByText('Rp9.100', { exact: true }).waitFor();
+  await table('Master HPP').getByText('Rp8.000', { exact: true }).waitFor();
+  await table('Profitability Breakdown').getByRole('row').filter({ hasText: item.name }).getByText('Rp16.000', { exact: true }).waitFor();
   await page.getByLabel('Cost group').selectOption('Add-on');
   await table('Master HPP').getByText('Rp5.000', { exact: true }).waitFor();
   await button('Edit HPP for Extra Peanut Tangyuan').click();
@@ -108,7 +116,7 @@ async (page) => {
   await button('Save HPP', dialog()).click();
   await table('Master HPP').getByText('Rp3.000', { exact: true }).waitFor();
   await page.getByLabel('Cost group').selectOption('Product');
-  await page.getByText('−Rp1.000', { exact: true }).first().waitFor();
+  await page.getByText('Rp1.200', { exact: true }).first().waitFor();
   await page.getByText('View daily figures', { exact: true }).click();
   await table('Daily financial figures').waitFor();
   await page.getByLabel('Sort profitability').selectOption('loss');
@@ -146,8 +154,8 @@ async (page) => {
     return body;
   }
   const sectionExport = name => page.getByRole('heading', { name, exact: true }).locator('..').getByRole('button', { name: 'Export CSV' });
-  assert((await readCsv(button('Export summary'), 'financial-summary')).includes('"Estimated Net Profit","-1000"'), 'Summary CSV uses server profit');
-  assert((await readCsv(sectionExport('Profitability Breakdown'), 'profitability')).includes('"Classic Soy Milk","2","29000"'), 'Profitability CSV uses server values');
+  assert((await readCsv(button('Export summary'), 'financial-summary')).includes('"Estimated Net Profit","1200"'), 'Summary CSV uses server profit');
+  assert((await readCsv(sectionExport('Profitability Breakdown'), 'profitability')).includes('"Classic Soy Milk","2","29000","16000"'), 'Profitability CSV uses current HPP');
   await page.getByRole('combobox', { name: 'Items', exact: true }).selectOption('Add-on');
   assert((await readCsv(sectionExport('Profitability Breakdown'), 'profitability')).includes('"QQ Ball","1","4000"'), 'Add-on CSV uses server values');
   await button('Confirm coverage').click();

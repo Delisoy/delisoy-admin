@@ -26,13 +26,13 @@ const rp = (x: number | null) => x === null ? 'Incomplete' : x < 0 ? `−${money
 const percent = (x: number | null) => x === null ? 'Not available' : `${integer.format(x)}%`;
 type Event = { id: string; name: string; day: string; active: boolean };
 type CostTarget = { key: string; name: string; kind: 'Product' | 'Add-on'; price: number | null; portion?: string; defaultIncluded?: string[] };
-type CostVersion = { id: string; key: string; amount: number; effectiveOn: string; included: string[]; inactive?: boolean };
+type CostVersion = { id: string; key: string; amount: number; included: string[]; inactive?: boolean };
 type Settings = { events: Event[]; targets: CostTarget[]; versions: CostVersion[]; revisions: Record<string, string> };
 
 type Expense = { id: string; eventId: string | null; day: string; category: string; description: string; amount: number; notes: string; revision: number };
 type Totals = { gross: number; discounts: number; adjustments: number; packaging: number; tax: number; delivery: number; netRevenue: number; knownHpp: number; hpp: number | null; grossProfit: number | null; expenses: number; netProfit: number | null; margin: number | null };
 type Profit = { key: string; name: string; kind: string; units: number; netRevenue: number; knownHpp: number; hpp: number | null; grossProfit: number | null; margin: number | null };
-type Report = { summary: Totals; orders: { total: number; paid: number; pending: number; paidRevenue: number; pendingRevenue: number }; rows: Profit[]; trend: (Totals & { day: string })[]; expenses: Expense[]; postedAdjustments: { id: string; orderId: string; day: string; kind: string; merchandise: number; packaging: number; tax: number; delivery: number; evidence: string; status: string }[]; expenseBreakdown: { name: string; amount: number }[]; quality: { undated: number; paidCancellations: number; awaitingPickup: number; legacyLines: number; estimatedLines: number; expensesConfirmed: boolean; unresolvedComponents: { key: string; name: string }[] } };
+type Report = { summary: Totals; orders: { total: number; paid: number; pending: number; paidRevenue: number; pendingRevenue: number }; rows: Profit[]; trend: (Totals & { day: string })[]; expenses: Expense[]; postedAdjustments: { id: string; orderId: string; day: string; kind: string; merchandise: number; packaging: number; tax: number; delivery: number; evidence: string; status: string }[]; expenseBreakdown: { name: string; amount: number }[]; quality: { undated: number; paidCancellations: number; awaitingPickup: number; legacyLines: number; expensesConfirmed: boolean; unresolvedComponents: { key: string; name: string }[] } };
 type Editor = { kind: 'expense'; item?: Expense } | { kind: 'delete'; item: Expense } | { kind: 'event' | 'adjustment' | 'reconcile' | 'review' };
 
 function MasterHpp({ settings, save }: { settings: Settings; save: (path: string, method: string, body: unknown) => Promise<void> }) {
@@ -40,9 +40,9 @@ function MasterHpp({ settings, save }: { settings: Settings; save: (path: string
   const [editing, setEditing] = useState<CostTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const latest = (key: string) => settings.versions.find(x => x.key === key && x.effectiveOn <= day());
+  const latest = (key: string) => settings.versions.find(x => x.key === key);
   const rows = settings.targets.filter(x => x.kind === kind);
-  const current = editing ? (settings.versions.find(x => x.key === editing.key && !x.inactive) ?? latest(editing.key)) : undefined;
+  const current = editing ? latest(editing.key) : undefined;
   return <section id="master-hpp" className={s.panel}>
     <div className={s.sectionHead}><div><h2>Master HPP</h2><p>Set one cost per selling unit. Selling prices come from the catalog and are not changed here.</p></div>
       <label>Cost group<select value={kind} onChange={e => setKind(e.target.value)}><option value="Product">Main products</option><option value="Add-on">Add-ons</option></select></label>
@@ -50,25 +50,24 @@ function MasterHpp({ settings, save }: { settings: Settings; save: (path: string
     <Ledger title="Master HPP" rows={rows.map(x => ({ id: x.key }))} headers={['Product / Add-on', 'Selling price', 'Current HPP', 'Actions']} render={id => {
       const row = rows.find(x => x.key === id)!;
       const version = latest(id);
-      const scheduled = settings.versions.find(x => x.key === id && x.effectiveOn > day());
-      return <><th scope="row">{row.name}{row.portion && <small>{row.portion} per portion</small>}</th><td>{row.price === null ? 'Varies by product' : money(row.price)}</td><td>{version && !version.inactive ? money(version.amount) : 'Not configured'}{scheduled && <small>Scheduled {scheduled.effectiveOn}: {money(scheduled.amount)}</small>}</td><td><button type="button" aria-label={`Edit HPP for ${row.name}`} onClick={() => { setError(''); setEditing(row); }}>Edit HPP</button></td></>;
+      return <><th scope="row">{row.name}{row.portion && <small>{row.portion} per portion</small>}</th><td>{row.price === null ? 'Varies by product' : money(row.price)}</td><td>{version && !version.inactive ? money(version.amount) : 'Not configured'}</td><td><button type="button" aria-label={`Edit HPP for ${row.name}`} onClick={() => { setError(''); setEditing(row); }}>Edit HPP</button></td></>;
     }} />
-    <p className={s.help}>Bowl HPP includes broth and included fillings. Extra toppings use their own HPP. Changes never rewrite locked pickup costs.</p>
+    <p className={s.help}>Finance uses the latest saved HPP for all orders, including completed pickups.</p>
     {editing && <Modal title={`Edit HPP: ${editing.name}`} busy={busy} onClose={() => { if (!busy) setEditing(null); }} footer={<button type="submit" form="master-hpp-form" className={s.primary} disabled={busy}>{busy ? 'Saving…' : 'Save HPP'}</button>}>
       <form id="master-hpp-form" className={s.fields} onSubmit={async event => {
         event.preventDefault(); setBusy(true); setError('');
         const values = new FormData(event.currentTarget);
         try {
           const included = [...new Set([...(current?.included ?? []), ...(editing.defaultIncluded ?? [])])];
-          await save('/hpp', 'POST', { key: editing.key, amount: Number(values.get('amount')), effectiveOn: values.get('date'), included, expectedVersion: settings.revisions[editing.key] ?? null });
+          await save('/hpp', 'POST', { key: editing.key, amount: Number(values.get('amount')), included, expectedVersion: settings.revisions[editing.key] ?? null });
           setEditing(null);
         } catch (error) { setError(error instanceof Error ? error.message : 'Could not save HPP. Try again.'); }
         finally { setBusy(false); }
       }}>
         <p>Selling price: {editing.price === null ? 'Varies by product' : money(editing.price)}{editing.portion ? ` · ${editing.portion} per portion` : ''}</p>
         <label>HPP per selling unit (IDR)<input name="amount" required type="number" step={1} min={0} max={100000000} defaultValue={current && !current.inactive ? current.amount : ''} /></label>
-        <label>Effective from<input name="date" type="date" required defaultValue={current?.effectiveOn ?? day()} /></label>
-        {editing.kind === 'Product' && <p>Broth and included fillings are already covered by this bowl’s cost. Paid add-ons are configured separately.</p>}
+        {!!editing.defaultIncluded?.length && <p>Bowl HPP includes broth and any included fillings. Set HPP for paid add-ons separately.</p>}
+        <p>Saving recalculates HPP and profit for past and future orders. Selling prices stay the same.</p>
         {error && <p role="alert" className={s.error}>{error}</p>}
       </form>
     </Modal>}
@@ -221,7 +220,7 @@ export function FinancialAnalytics() {
     return first === null ? second === null ? a.name.localeCompare(b.name) : 1 : second === null ? -1 : (sort === 'loss' ? first - second : second - first) || a.name.localeCompare(b.name);
   });
   const exportsReady = !!data && valid && !report.isError && !report.isFetching;
-  const csvHeader = () => [['Report period (WIB)', `${scope?.from} to ${scope?.to}`], ['Order scope', `${orderScopes[mode]} · ${projection ? 'projection by order date' : 'by pickup date'}`], ['Event', event ? eventName(event) : 'All events'], ['Expense coverage', quality?.expensesConfirmed ? 'Reviewed' : 'Not reviewed'], ['Lines with estimated HPP', quality?.estimatedLines ?? 0], ['Undated pickups', quality?.undated ?? 0], ['Unreconciled paid cancellations', quality?.paidCancellations ?? 0], []];
+  const csvHeader = () => [['Report period (WIB)', `${scope?.from} to ${scope?.to}`], ['Order scope', `${orderScopes[mode]} · ${projection ? 'projection by order date' : 'by pickup date'}`], ['HPP basis', 'Latest saved Master HPP'], ['Event', event ? eventName(event) : 'All events'], ['Expense coverage', quality?.expensesConfirmed ? 'Reviewed' : 'Not reviewed'], ['Undated pickups', quality?.undated ?? 0], ['Unreconciled paid cancellations', quality?.paidCancellations ?? 0], []];
   const csvValue = (x: number | null) => x ?? 'Incomplete';
   async function save(path: string, method: string, body: unknown) {
     await api(endpoint + path, method, body);
@@ -253,11 +252,10 @@ export function FinancialAnalytics() {
     {settings.isError && <p role="alert" className={s.error}>Could not load financial settings. <button type="button" onClick={() => void settings.refetch()}>Retry settings</button></p>}
     {quality && overview && orders && <>
       <div className={s.coverage} aria-label="Financial data coverage">
-        <p><strong>{overview.hpp === null ? 'HPP incomplete' : 'HPP complete'}</strong>{projection ? ' · Financial results are projected' : quality.estimatedLines ? ' · Financial results are estimated' : ''}{quality.legacyLines || quality.undated ? ' · Historical costs unavailable' : ''} · <a href="#master-hpp">Manage HPP</a></p>
+        <p><strong>{overview.hpp === null ? 'HPP incomplete' : 'HPP complete'}</strong> · Uses latest Master HPP{projection && ' · Includes projected sales'} · <a href="#master-hpp">Manage HPP</a></p>
         <details><summary>Reporting details</summary>
         <ul>
           <li>{scopeDescriptions[mode]}{!projection && !orders.total && <> <Link href="/orders?status=Ready&payment=Paid">View paid orders ready for pickup</Link>.</>}</li>
-          {projection && !!quality.estimatedLines && <li>{integer.format(quality.estimatedLines)} order lines use reference HPP instead of locked pickup costs.</li>}
           <li>{quality.expensesConfirmed ? 'Expense records reviewed for this period.' : 'Expense coverage has not been confirmed. Net profit reflects recorded expenses only.'}</li>
           {mode !== 'all' && <li>Operating expenses are shared across order statuses for the selected dates and event. Don’t add net profit across filters.</li>}
           {!projection && !!quality.undated && <li>{quality.undated} legacy paid pickups before the period end have no verified pickup date and are excluded.</li>}
