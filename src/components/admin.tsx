@@ -39,7 +39,8 @@ import { OptionChips } from "./option-chips";
 import { SidebarAccount } from "./auth-gate";
 import type { Product } from "@/types/shop";
 import { fetchOrder, useWorkspace } from "@/lib/store";
-import { paymentState } from '@/lib/orders';
+import { defaultOrderFilters, orderDetailRows, paymentState, readOrderFilters } from '@/lib/orders';
+import { csvText } from '@/lib/analytics';
 import { Orders, OrdersLoading } from './orders';
 import { Analytics } from './analytics';
 import { Modal } from './modal';
@@ -174,27 +175,9 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
     (o) => !["Completed", "Cancelled"].includes(o.status),
   );
   function exportOrders() {
-    const csv = [
-      ["Order", "Customer", "Source", "Status", "Payment", "Total", "Created"],
-      ...orders.map((o) => [
-        o.id,
-        o.name,
-        sourceLabel(o.source),
-        o.status,
-        o.payment,
-        String(costs(o.items,o.costs).total),
-        o.date,
-      ]),
-    ]
-      .map((row) =>
-        row
-          .map(
-            (v) =>
-              `"${(/^[=+\-@\t\r]/.test(v) ? "'" : "") + v.replaceAll('"', '""')}"`,
-          )
-          .join(","),
-      )
-      .join("\r\n");
+    const filters = ordersPage ? readOrderFilters(new URLSearchParams(location.search)) : { ...defaultOrderFilters, status: 'All' as const };
+    const rows = orderDetailRows(orders, filters);
+    const csv = csvText(rows);
     const url = URL.createObjectURL(
       new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" }),
     );
@@ -202,8 +185,8 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
     a.href = url;
     a.download = "delisoy-orders.csv";
     a.click();
-    URL.revokeObjectURL(url);
-    setNotice("Orders exported.");
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setNotice(rows.length > 1 ? 'Order details exported.' : 'No matching orders. The CSV contains headers only.');
   }
   const title = navigation.find((n) => n.id === screen)?.label ?? "Overview";
   const isPOS = screen === 'pos';
@@ -335,7 +318,7 @@ export function Admin({ screen, orderId, backHref = '/orders', customerOrigin = 
                  {ready && <p className="mt-1 wrap-anywhere text-xs text-muted">{workspace.event.name}<span className="hidden lg:inline"> · {periodLabels[workspace.event.period]}</span></p>}
                </div>
                <button type="button" className="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface px-3 text-sm font-semibold text-primary hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50" disabled={!ready} onClick={exportOrders}>
-                 <ArrowDownToLine size={16} aria-hidden="true" /> Export CSV
+                  <ArrowDownToLine size={16} aria-hidden="true" /> Export order details CSV
                </button>
              </div>
              {storageError && <div role="alert" className="mb-3 flex flex-wrap items-center gap-x-4 rounded-lg border border-error/30 bg-surface px-4 py-2 text-sm text-error">

@@ -11,6 +11,7 @@
 .finance button, .primary, .finance select, .finance summary, .fields select { cursor: pointer; }
 .finance button, .primary { min-height: 2.75rem; min-width: 2.75rem; padding: .35rem .8rem; background: var(--color-surface); color: var(--deep-moss); border: 1px solid var(--tea-olive); border-radius: .55rem; font-size: .8125rem; font-weight: 600; }
 .finance button:hover:not(:disabled), .finance summary:hover { background: var(--color-soft); }
+.finance .menuLink { border: 0; background: transparent; text-decoration: underline; text-underline-offset: .2em; text-align: left; padding-inline: .15rem; }
 .finance button:active:not(:disabled), .primary:active:not(:disabled) { box-shadow: inset 0 0 0 1px currentColor; }
 .finance .primary, .primary { background: var(--deep-moss); color: var(--color-surface); }
 .finance .primary:hover:not(:disabled), .primary:hover:not(:disabled) { background: var(--color-primary-hover); }

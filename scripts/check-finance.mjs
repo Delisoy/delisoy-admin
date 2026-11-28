@@ -36,6 +36,11 @@ async (page) => {
     if (path === '/api/admin/orders') return data(signatureOrders);
     if (path === '/api/event') return data({ name: 'Campus Bazaar', location: 'Campus booth', date: day, pickup: '', deadline: '', period: 'Bazar_Open' });
     if (path === '/api/admin/finance/settings') return data(settings);
+    if (path === '/api/admin/finance/history/order-details') return data([{ orderNumber: 'A016', orderId: 'DL-A016', menu: 'Deli Signature Bowl', quantity: 1, verified: true, status: 'Ready', variant: 'Soy Milk', orderDay: day, netRevenue: 32000, menuUnitPrice: null, addons: [{ name: 'Soy Pudding' }] }]);
+    if (path === '/api/admin/finance/history') {
+      const statement = { rows: [{ id: 'signature', name: 'Deli Signature Bowl', ordered: 3, paid: 1, revenue: 32000, hpp: 15251, grossProfit: 16749, pendingRevenue: 56000 }], netRevenue: 32000, hpp: 15251, grossProfit: 16749, expenses: 1000, netProfit: 15749, discounts: 0, refunds: 0, reductions: 0 };
+      return data({ statement, summary: statement, orders: { total: 3, paid: 1, pending: 2, paidRevenue: 32000, pendingRevenue: 56000 }, expenses: [], postedAdjustments: [], quality: { unresolvedComponents: [] } });
+    }
     if (path === '/api/admin/finance/order-details') {
       if (failDetail) return route.fulfill({ status: 503, json: { error: { message: 'Fixture export unavailable.' } } });
       assert(url.searchParams.get('mode') === 'all' && url.searchParams.get('event') === eventId && url.searchParams.get('source') === 'Preorder', 'Order detail uses the current status, event, and source');
@@ -85,9 +90,14 @@ async (page) => {
     throw new Error(`Unexpected request: ${path}`);
   });
   const anchor = name => page.getByRole('navigation', { name: 'Analytics views' }).getByRole('link', { name, exact: true });
+  await page.goto(`${base}/analytics?view=finance`);
+  await table('Profit by menu').getByText('Rp16.749').waitFor();
+  await button('Deli Signature Bowl').click();
+  await dialog().getByRole('link', { name: 'A016' }).waitFor();
+  await page.keyboard.press('Escape');
   for (const [width, height] of [[1440, 900], [768, 900], [390, 844], [320, 720]]) {
     await page.setViewportSize({ width, height });
-    await page.goto(`${base}/analytics?view=finance`);
+    await page.goto(`${base}/analytics?view=finance&finRange=month`);
     await page.getByRole('heading', { name: 'Financial Overview' }).waitFor();
     const legend = page.getByRole('list', { name: 'Chart legend' });
     await legend.waitFor();
@@ -106,12 +116,12 @@ async (page) => {
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   assert(await page.getByLabel('Order scope').inputValue() === 'all', 'All orders is the default');
-  await page.getByText('1 paid (Rp29.000) · 1 unpaid or unverified (Rp15.000)', { exact: false }).waitFor();
+  await page.getByText('1 paid (Rp29.000) · 1 unpaid or unverified (Rp15.000 projected)', { exact: false }).waitFor();
   await page.getByLabel('Order scope').selectOption('awaiting-verification');
-  await page.getByText('0 paid (Rp0) · 1 unpaid or unverified (Rp15.000)', { exact: false }).waitFor();
+  await page.getByText('0 paid (Rp0) · 1 unpaid or unverified (Rp15.000 projected)', { exact: false }).waitFor();
   await page.getByText('Rp16.000', { exact: true }).waitFor();
   await page.getByLabel('Order scope').selectOption('verified-awaiting-pickup');
-  await page.getByText('1 paid (Rp29.000) · 0 unpaid or unverified (Rp0)', { exact: false }).waitFor();
+  await page.getByText('1 paid (Rp29.000) · 0 unpaid or unverified (Rp0 projected)', { exact: false }).waitFor();
   assert(new URL(page.url()).searchParams.get('finMode') === 'verified-awaiting-pickup', 'Order scope is shareable');
   await page.getByLabel('Order scope').selectOption('picked-up');
   await page.getByText('1 paid pickups', { exact: true }).waitFor();

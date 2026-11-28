@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { catalogProductSchema, needsFillingReview, newProduct, seedCatalog } from '../src/lib/catalog.ts';
-import { advanceOrders, eligibleStage, filterOrders, matchesView, orderListHref, pageSize, parsePage, readOrderFilters, sortOrders } from '../src/lib/orders.ts';
+import { advanceOrders, eligibleStage, filterOrders, matchesView, orderDetailRows, orderListHref, pageSize, parsePage, readOrderFilters, sortOrders } from '../src/lib/orders.ts';
 import { seedWorkspace } from '../src/lib/workspace.ts';
 import { analyticsWindow, csvText, readAnalyticsFilters, summarizeAnalytics } from '../src/lib/analytics.ts';
 
@@ -81,6 +81,9 @@ const excluded = [
   { ...first, id: 'proof', payment: 'Unpaid' as const, status: 'AwaitingVerification' as const, paymentProof: { uploadedAt: first.date } },
   { ...first, id: 'midnight', date: '2026-11-21T17:00:00Z' },
 ];
+const exportRows = orderDetailRows([first, { ...first, id: 'other-source', source: 'Cashier' }], readOrderFilters(new URLSearchParams('source=Preorder')));
+assert.equal(exportRows.length, 3);
+assert.deepEqual(exportRows.slice(1).map(row => [row[1], row[12], row[14], row.at(-1)]), [[first.id, 2, 68000, 96000], [first.id, 1, 29000, '']]);
 for (const [status, remaining, ready, fulfilled] of [['Confirmed', 3, 0, 0], ['Preparing', 3, 0, 0], ['Ready', 0, 3, 0], ['Completed', 0, 0, 3]] as const) {
   const report = summarizeAnalytics([{ ...first, status }, first, ...excluded], analyticsCatalog, 'All', window);
   assert.deepEqual(report.summary, { orders: 3, paidOrders: 1, productUnits: 9, addonUnits: 24, revenue: 96000, needsPrep: remaining ? 1 : 0, ready: ready ? 1 : 0, fulfilled: fulfilled ? 1 : 0, unpaid: 1, proof: 1, missingSelections: 0 });

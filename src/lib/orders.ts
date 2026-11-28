@@ -1,4 +1,4 @@
-import { nextStatus, stages, type Order, type Status } from './workspace.ts';
+import { costs, nextStatus, sourceLabel, stages, statusLabel, type Order, type Status } from './workspace.ts';
 
 export const pageSize = 10;
 export const orderViews = ['Active', 'AwaitingVerification', ...stages, 'Cancelled', 'All'] as const;
@@ -59,6 +59,24 @@ const priority = (status: Status) => status === 'AwaitingVerification' ? 0 : sta
 export function sortOrders(a: Order, b: Order) {
   const rank = priority(a.status);
   return rank - priority(b.status) || (rank === 2 ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date)) || a.id.localeCompare(b.id);
+}
+
+export function orderDetailRows(orders: Order[], filters: OrderFilters): (string | number)[][] {
+  const stamp = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Jakarta', dateStyle: 'short', timeStyle: 'medium' });
+  const rows: (string | number)[][] = [['Order number', 'Order ID', 'Created (WIB)', 'Customer', 'Source', 'Status', 'Payment', 'Payment method', 'Menu', 'Variant / options', 'Add-ons', 'Item note', 'Qty', 'Unit price incl. add-ons (IDR)', 'Line total (IDR)', 'Order note', 'Order subtotal (IDR)', 'Discount (IDR)', 'Packaging (IDR)', 'Tax (IDR)', 'Delivery (IDR)', 'Order total (IDR)']];
+  for (const order of filterOrders(orders, filters).filter(o => matchesView(o, filters.status)).sort(sortOrders)) {
+    const total = costs(order.items, order.costs);
+    order.items.forEach((item, index) => {
+      const selection = item.selection && typeof item.selection === 'object' ? item.selection : {};
+      const note = 'note' in selection && typeof selection.note === 'string' ? selection.note : '';
+      const summary = note && item.summary.endsWith(` · ${note}`) ? item.summary.slice(0, -note.length - 3) : item.summary;
+      const pieces = summary.split(' · ');
+      const addons = pieces.find(piece => piece.startsWith('Add-ons: '))?.slice(9) ?? ('toppings' in selection && Array.isArray(selection.toppings) ? selection.toppings.filter(x => typeof x === 'string').join(', ') : '');
+      rows.push([order.queue ?? order.id, order.id, stamp.format(new Date(order.date)), order.name, sourceLabel(order.source), statusLabel(order.status), order.payment, order.method, item.name, pieces.filter(piece => !piece.startsWith('Add-ons: ')).join(' · '), addons, note, item.quantity, item.price, item.quantity * item.price, index ? '' : order.note,
+        ...(index ? ['', '', '', '', '', ''] : [total.subtotal, order.costs?.discount ?? 0, total.packaging, total.tax, order.costs?.delivery ?? 0, total.total])]);
+    });
+  }
+  return rows;
 }
 
 export function eligibleStage(order: Order): FulfillmentStatus | null {
