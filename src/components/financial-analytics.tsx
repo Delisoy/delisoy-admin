@@ -5,8 +5,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
-import { analyticsWindow, csvText, readAnalyticsFilters } from '@/lib/analytics';
-import { money } from '@/lib/workspace';
+import { analyticsWindow, csvText, readAnalyticsFilters, sources } from '@/lib/analytics';
+import { money, sourceLabel } from '@/lib/workspace';
 import { Modal } from './modal';
 import s from './financial-analytics.module.css';
 
@@ -31,8 +31,14 @@ type Settings = { events: Event[]; targets: CostTarget[]; versions: CostVersion[
 
 type Expense = { id: string; eventId: string | null; day: string; category: string; description: string; amount: number; notes: string; revision: number };
 type Totals = { gross: number; discounts: number; adjustments: number; packaging: number; tax: number; delivery: number; netRevenue: number; knownHpp: number; hpp: number | null; grossProfit: number | null; expenses: number; netProfit: number | null; margin: number | null };
-type Profit = { key: string; name: string; kind: string; units: number; netRevenue: number; knownHpp: number; hpp: number | null; grossProfit: number | null; margin: number | null };
+type Profit = { key: string; name: string; kind: string; units: number; netRevenue: number; revenueIncomplete: boolean; knownHpp: number; hpp: number | null; grossProfit: number | null; margin: number | null };
 type Report = { summary: Totals; orders: { total: number; paid: number; pending: number; paidRevenue: number; pendingRevenue: number }; rows: Profit[]; trend: (Totals & { day: string })[]; expenses: Expense[]; postedAdjustments: { id: string; orderId: string; day: string; kind: string; merchandise: number; packaging: number; tax: number; delivery: number; evidence: string; status: string }[]; expenseBreakdown: { name: string; amount: number }[]; quality: { undated: number; paidCancellations: number; awaitingPickup: number; legacyLines: number; expensesConfirmed: boolean; unresolvedComponents: { key: string; name: string }[] } };
+type OrderDetail = {
+  orderId: string; orderNumber: string; customerName: string; orderDay: string; saleDay: string; payment: string; activity: 'Sale' | 'Adjustment only';
+  menu: string; quantity: number; addons: { name: string; unitsPerMenu: number; unitPrice: number | null }[] | null;
+  menuUnitPrice: number | null; menuSales: number | null; addonSales: number | null;
+  gross: number; discount: number; refund: number; salesReduction: number; netRevenue: number; hpp: number | null; grossProfit: number | null;
+};
 type Editor = { kind: 'expense'; item?: Expense } | { kind: 'delete'; item: Expense } | { kind: 'event' | 'adjustment' | 'reconcile' | 'review' };
 
 function MasterHpp({ settings, save }: { settings: Settings; save: (path: string, method: string, body: unknown) => Promise<void> }) {
@@ -134,7 +140,6 @@ function EditorDialog({ editor, settings, close, save, scope }: { editor: Editor
   </Modal>;
 }
 
-const rowFields = ['Item', 'Units sold', 'Net revenue (IDR)', 'HPP (IDR)', 'Gross profit (IDR)', 'Gross margin (%)'];
 function Ledger({ title, rows, render, headers }: { title: string; rows: readonly { id: string }[]; render: (id: string) => ReactNode; headers: string[] }) {
   const [page, setPage] = useState(0);
   const last = Math.max(0, Math.ceil(rows.length / 20) - 1);
@@ -188,17 +193,25 @@ export function FinancialAnalytics() {
   const [notice, setNotice] = useState('');
   const [actionError, setActionError] = useState('');
   const [eventBusy, setEventBusy] = useState(false);
+  const [exportingDetails, setExportingDetails] = useState(false);
+  const [detailsError, setDetailsError] = useState('');
   const [sort, setSort] = useState('profit');
   const [itemKind, setItemKind] = useState('All items');
   const [category, setCategory] = useState('');
-  const window = analyticsWindow(readAnalyticsFilters(new URLSearchParams({ range: params.get('finRange') ?? 'month', from: params.get('finFrom') ?? '', to: params.get('finTo') ?? '' })));
+  const range = params.get('finRange') ?? 'month';
+  const from = params.get('finFrom') ?? '';
+  const to = params.get('finTo') ?? '';
+  const window = analyticsWindow(readAnalyticsFilters(new URLSearchParams({ range, from, to })));
   const event = params.get('finEvent') ?? '';
+  const source = readAnalyticsFilters(params).source;
   const mode = (Object.keys(orderScopes) as (keyof typeof orderScopes)[]).find(key => key === params.get('finMode')) ?? 'all';
   const projection = mode !== 'picked-up';
+  const rowFields = ['Item', projection ? 'Units ordered' : 'Units sold', 'Net revenue (IDR)', 'HPP (IDR)', 'Gross profit (IDR)', 'Gross margin (%)'];
   const scope = window && Number.isFinite(window.start) ? { from: dateFormat.format(new Date(window.start)), to: dateFormat.format(new Date(window.end - 1)), ...(event ? { event } : {}) } : null;
   const valid = !!scope && Date.parse(scope.to) - Date.parse(scope.from) <= 366 * 86400000;
   const settings = useQuery({ queryKey: ['finance-settings'], queryFn: () => api<Settings>(`${endpoint}/settings`) });
-  const report = useQuery({ queryKey: ['finance', scope, mode], queryFn: () => api<Report>(`${endpoint}?${new URLSearchParams({ ...scope!, mode })}`), enabled: valid });
+  const reportParams = new URLSearchParams({ ...scope, mode, ...(source !== 'All' ? { source } : {}) });
+  const report = useQuery({ queryKey: ['finance', scope, mode, source], queryFn: () => api<Report>(`${endpoint}?${reportParams}`), enabled: valid });
   const update = (key: string, value: string) => {
     const next = new URLSearchParams(location.search);
     if (value) next.set(key, value); else next.delete(key);
@@ -216,12 +229,33 @@ export function FinancialAnalytics() {
   ] : [];
   const ranked = () => (data?.rows.filter(x => x.kind !== 'Unallocated' && (itemKind === 'All items' || x.kind === itemKind)) ?? []).toSorted((a, b) => {
     const key = sort === 'sales' ? 'netRevenue' : sort === 'margin' ? 'margin' : 'grossProfit';
-    const first = a[key], second = b[key];
+    const first = key === 'netRevenue' && a.revenueIncomplete ? null : a[key];
+    const second = key === 'netRevenue' && b.revenueIncomplete ? null : b[key];
     return first === null ? second === null ? a.name.localeCompare(b.name) : 1 : second === null ? -1 : (sort === 'loss' ? first - second : second - first) || a.name.localeCompare(b.name);
   });
   const exportsReady = !!data && valid && !report.isError && !report.isFetching;
-  const csvHeader = () => [['Report period (WIB)', `${scope?.from} to ${scope?.to}`], ['Order scope', `${orderScopes[mode]} · ${projection ? 'projection by order date' : 'by pickup date'}`], ['HPP basis', 'Latest saved Master HPP'], ['Event', event ? eventName(event) : 'All events'], ['Expense coverage', quality?.expensesConfirmed ? 'Reviewed' : 'Not reviewed'], ['Undated pickups', quality?.undated ?? 0], ['Unreconciled paid cancellations', quality?.paidCancellations ?? 0], []];
+  const csvHeader = () => [['Report period (WIB)', `${scope?.from} to ${scope?.to}`], ['Order scope', `${orderScopes[mode]} · ${projection ? 'projection by order date' : 'by pickup date'}`], ['Order source', source === 'All' ? 'All sources' : sourceLabel(source)], ['HPP basis', 'Latest saved Master HPP'], ['Event', event ? eventName(event) : 'All events'], ['Expense coverage', quality?.expensesConfirmed ? 'Reviewed' : 'Not reviewed'], ['Undated pickups', quality?.undated ?? 0], ['Unreconciled paid cancellations', quality?.paidCancellations ?? 0], []];
   const csvValue = (x: number | null) => x ?? 'Incomplete';
+  async function exportOrderDetails() {
+    if (!scope || !exportsReady || exportingDetails) return;
+    setExportingDetails(true);
+    setDetailsError('');
+    setNotice('');
+    try {
+      const details = await api<OrderDetail[]>(`${endpoint}/order-details?${reportParams}`);
+      exportCsv(`order-details-${mode}-${scope.from}-to-${scope.to}`, [
+        ['Order number', 'Order ID', 'Customer', 'Order date (WIB)', 'Sale date (WIB)', 'Payment', 'Activity', 'Menu', 'Qty', 'Add-ons (per menu)', 'Menu unit price (IDR)', 'Menu sales (IDR)', 'Add-on sales (IDR)', 'Gross sales (IDR)', 'Discount (IDR)', 'Refund (IDR)', 'Sales reduction (IDR)', 'Net sales (IDR)', 'HPP (IDR)', 'Gross profit (IDR)'],
+        ...details.map(x => [x.orderNumber ?? x.orderId, x.orderId, x.customerName, x.orderDay, x.saleDay, x.payment, x.activity, x.menu, x.quantity,
+          x.addons?.map(a => `${a.name} × ${a.unitsPerMenu}${a.unitPrice === null ? '' : ` @ ${a.unitPrice} IDR`}`).join('; ') ?? '',
+          x.menuUnitPrice ?? '', x.menuSales ?? '', x.addonSales ?? '', x.gross, x.discount, x.refund, x.salesReduction, x.netRevenue, x.hpp ?? '', x.grossProfit ?? '']),
+      ]);
+      setNotice(details.length ? 'Order details CSV generated.' : 'No orders match these filters. The CSV contains headers only.');
+    } catch (error) {
+      setDetailsError(error instanceof Error ? error.message : 'Could not export order details. Try again.');
+    } finally {
+      setExportingDetails(false);
+    }
+  }
   async function save(path: string, method: string, body: unknown) {
     await api(endpoint + path, method, body);
     await Promise.all([client.invalidateQueries({ queryKey: ['finance'] }), client.invalidateQueries({ queryKey: ['finance-settings'] })]);
@@ -232,21 +266,27 @@ export function FinancialAnalytics() {
     const rows = ranked();
     const byId = new Map(rows.map(x => [x.key, x]));
     return <section className={s.panel}>
-      <div className={s.sectionHead}><h2>{title}</h2><button type="button" disabled={!exportsReady} onClick={() => exportCsv('profitability', [...csvHeader(), ['Item filter', itemKind], rowFields, ...rows.map(x => [x.name, x.units, x.netRevenue, csvValue(x.hpp), csvValue(x.grossProfit), csvValue(x.margin)])])}>Export CSV</button></div>
+      <div className={s.sectionHead}><h2>{title}</h2><button type="button" disabled={!exportsReady} onClick={() => exportCsv('profitability', [...csvHeader(), ['Item filter', itemKind], rowFields, ...rows.map(x => [x.name, x.units, x.revenueIncomplete ? '' : x.netRevenue, csvValue(x.hpp), x.grossProfit ?? '', x.margin ?? ''])])}>Export CSV</button></div>
       <div className={s.actions}><label>Items<select value={itemKind} onChange={e => setItemKind(e.target.value)}><option>All items</option><option value="Product">Products</option><option value="Add-on">Add-ons</option></select></label><label>Sort profitability<select value={sort} onChange={e => setSort(e.target.value)}><option value="profit">Highest profit</option><option value="loss">Lowest profit</option><option value="sales">Highest sales</option><option value="margin">Highest gross margin</option></select></label></div>
-      <Ledger title={title} rows={rows.map(x => ({ id: x.key }))} headers={rowFields} render={id => { const x = byId.get(id)!; return <><th scope="row">{x.name}<small>{x.kind}</small></th><td>{integer.format(x.units)}</td><td>{rp(x.netRevenue)}</td><td>{rp(x.hpp)}</td><td className={(x.grossProfit ?? 0) < 0 ? s.loss : undefined}>{rp(x.grossProfit)}</td><td>{percent(x.margin)}</td></>; }} />
+      <Ledger title={title} rows={rows.map(x => ({ id: x.key }))} headers={rowFields} render={id => { const x = byId.get(id)!; return <><th scope="row">{x.name}<small>{x.kind}</small></th><td>{integer.format(x.units)}</td><td>{rp(x.revenueIncomplete ? null : x.netRevenue)}</td><td>{rp(x.hpp)}</td><td className={(x.grossProfit ?? 0) < 0 ? s.loss : undefined}>{rp(x.grossProfit)}</td><td>{percent(x.margin)}</td></>; }} />
     </section>;
   }
   return <article className={s.finance}>
     <header className={s.sectionHead}><div><h1>Financial Analytics</h1><p>Estimate revenue and profit from incoming orders, or review completed pickups.</p></div><div className={s.actions}><button type="button" onClick={() => { void report.refetch(); void settings.refetch(); }} disabled={!valid || report.isFetching}>Refresh</button><button type="button" className={s.primary} disabled={!exportsReady} onClick={() => exportCsv('financial-summary', [...csvHeader(), ['Order count', orders!.total], ['Paid orders', orders!.paid], ['Unpaid or unverified orders', orders!.pending], ['Paid net merchandise (IDR)', orders!.paidRevenue], ['Unpaid or unverified net merchandise (IDR)', orders!.pendingRevenue], [], ['Metric', 'Value (IDR, except margin)'], ...headline.map(x => [x.label, csvValue(x.value)]), ['Discounts', overview!.discounts], ['Sales reductions', overview!.adjustments], ['Packaging charges', overview!.packaging], ['Tax collected', overview!.tax], ['Delivery charges', overview!.delivery], [projection ? 'HPP covered by available costs' : 'Known HPP', overview!.knownHpp]])}>Export summary</button></div></header>
     <div className={`${s.panel} ${s.actions} ${s.filters}`}>
       <label>Order scope<select value={mode} onChange={e => update('finMode', e.target.value === 'all' ? '' : e.target.value)}>{Object.entries(orderScopes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-      <label>Reporting period<select value={params.get('finRange') ?? 'month'} onChange={e => update('finRange', e.target.value)}><option value="today">Today</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option><option value="custom">Custom range</option></select></label>
-      {params.get('finRange') === 'custom' && <><label>Start date<input type="date" value={params.get('finFrom') ?? ''} onChange={e => update('finFrom', e.target.value)} /></label><label>End date<input type="date" value={params.get('finTo') ?? ''} onChange={e => update('finTo', e.target.value)} /></label></>}
+      <label>Reporting period<select value={range} onChange={e => update('finRange', e.target.value)}><option value="today">Today</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option><option value="custom">Custom range</option></select></label>
+      {range === 'custom' && <><label>Start date<input type="date" value={from} onChange={e => update('finFrom', e.target.value)} /></label><label>End date<input type="date" value={to} onChange={e => update('finTo', e.target.value)} /></label></>}
       <label>Bazaar event<select value={event} onChange={e => update('finEvent', e.target.value)}><option value="">All events</option><option value="unassigned">Unassigned</option><EventOptions events={configured?.events ?? []} /></select></label>
+      <label>Order source<select value={source} onChange={e => update('source', e.target.value)}>{sources.map(x => <option key={x} value={x}>{x === 'All' ? 'All sources' : sourceLabel(x)}</option>)}</select></label>
       {scope && <p>{scope.from} to {scope.to} · WIB</p>}
     </div>
     {!valid && <p role="status" className={s.help}>Choose valid dates covering at most 367 days.</p>}
+    <div className={s.actions}>
+      <button type="button" onClick={() => void exportOrderDetails()} disabled={!exportsReady || exportingDetails}>{exportingDetails ? 'Exporting order details…' : 'Export Order Details CSV'}</button>
+      <p className={s.help}>One row per menu and add-on combination, using the current report filters.</p>
+    </div>
+    {detailsError && <p role="alert" className={s.error}>{detailsError}</p>}
     {valid && report.isPending && <p role="status" className={s.help}>Loading financial report…</p>}
     {report.isError && <p role="alert" className={s.error}>{report.error.message} Select Refresh to try again.</p>}
     {settings.isError && <p role="alert" className={s.error}>Could not load financial settings. <button type="button" onClick={() => void settings.refetch()}>Retry settings</button></p>}
@@ -257,14 +297,14 @@ export function FinancialAnalytics() {
         <ul>
           <li>{scopeDescriptions[mode]}{!projection && !orders.total && <> <Link href="/orders?status=Ready&payment=Paid">View paid orders ready for pickup</Link>.</>}</li>
           <li>{quality.expensesConfirmed ? 'Expense records reviewed for this period.' : 'Expense coverage has not been confirmed. Net profit reflects recorded expenses only.'}</li>
-          {mode !== 'all' && <li>Operating expenses are shared across order statuses for the selected dates and event. Don’t add net profit across filters.</li>}
+          {(mode !== 'all' || source !== 'All') && <li>Operating expenses cover all order statuses and sources for the selected dates and event. Don’t add net profit across filters.</li>}
           {!projection && !!quality.undated && <li>{quality.undated} legacy paid pickups before the period end have no verified pickup date and are excluded.</li>}
           {!!quality.paidCancellations && <li>{quality.paidCancellations} paid cancellations still need refund reconciliation. They are not sales.</li>}
           {!projection && !!quality.awaitingPickup && <li>{quality.awaitingPickup} paid orders before the period end are currently awaiting pickup and are not sales.</li>}
-          {!!quality.legacyLines && <li>{quality.legacyLines} lines have no verified price breakdown; their revenue is shown under Unallocated Sales.</li>}
+          {!!quality.legacyLines && <li>{quality.legacyLines} lines have no verified price split. The table includes their known quantities and HPP. Unsplittable revenue is shown below.</li>}
           {!!quality.unresolvedComponents.length && <li>{quality.unresolvedComponents.length} selected items have no applicable HPP. Check Master HPP below.</li>}
         </ul>
-        {!!data?.rows.some(row => row.kind === 'Unallocated') && <Ledger title="Unmatched historical sales" rows={data.rows.filter(row => row.kind === 'Unallocated').map(row => ({ id: row.key }))} headers={rowFields} render={id => { const row = data.rows.find(x => x.key === id)!; return <><th scope="row">{row.name}</th><td>{row.units}</td><td>{rp(row.netRevenue)}</td><td>{rp(row.hpp)}</td><td>{rp(row.grossProfit)}</td><td>{percent(row.margin)}</td></>; }} />}
+        {!!data?.rows.some(row => row.kind === 'Unallocated') && <Ledger title="Unmatched historical sales" rows={data.rows.filter(row => row.kind === 'Unallocated').map(row => ({ id: row.key }))} headers={['Item', 'Unallocated net revenue (IDR)']} render={id => { const row = data.rows.find(x => x.key === id)!; return <><th scope="row">{row.name}</th><td>{rp(row.netRevenue)}</td></>; }} />}
         </details>
       </div>
       <section aria-labelledby="financial-overview"><h2 id="financial-overview">Financial Overview</h2>

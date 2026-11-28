@@ -83,12 +83,19 @@ const excluded = [
 ];
 for (const [status, remaining, ready, fulfilled] of [['Confirmed', 3, 0, 0], ['Preparing', 3, 0, 0], ['Ready', 0, 3, 0], ['Completed', 0, 0, 3]] as const) {
   const report = summarizeAnalytics([{ ...first, status }, first, ...excluded], analyticsCatalog, 'All', window);
-  assert.deepEqual(report.summary, { orders: 1, productUnits: 3, addonUnits: 8, revenue: 96000, needsPrep: remaining ? 1 : 0, ready: ready ? 1 : 0, fulfilled: fulfilled ? 1 : 0, unpaid: 1, proof: 1, missingSelections: 0 });
+  assert.deepEqual(report.summary, { orders: 3, paidOrders: 1, productUnits: 9, addonUnits: 24, revenue: 96000, needsPrep: remaining ? 1 : 0, ready: ready ? 1 : 0, fulfilled: fulfilled ? 1 : 0, unpaid: 1, proof: 1, missingSelections: 0 });
   const row = report.products[0];
-  assert.deepEqual([row.remaining, row.ready, row.fulfilled, row.orderCount, row.revenue], [remaining, ready, fulfilled, 1, 97000]);
-  assert.deepEqual(report.addons.map(row => [row.name, row.orderCount, row.total, row.remaining]), [['QQ Ball', 1, 3, remaining], ['Tangyuan Peanut', 1, 2, remaining ? 2 : 0], ['Grass Jelly', 1, 2, remaining ? 2 : 0], ['Jasmine Tea Jelly', 1, 1, remaining ? 1 : 0]]);
+  assert.deepEqual([row.remaining, row.ready, row.fulfilled, row.orderCount, row.ordered, row.total, row.revenue], [remaining, ready, fulfilled, 3, 9, 3, 97000]);
+  assert.deepEqual(report.addons.map(row => [row.name, row.orderCount, row.ordered, row.total, row.remaining]), [['QQ Ball', 3, 9, 3, remaining], ['Tangyuan Peanut', 3, 6, 2, remaining ? 2 : 0], ['Grass Jelly', 3, 6, 2, remaining ? 2 : 0], ['Jasmine Tea Jelly', 3, 3, 1, remaining ? 1 : 0]]);
   assert.equal([...row.breakdown.values()].find(part => part.kind === 'Included filling' && part.name === 'peanut')?.total, 4);
 }
+const signatureOrders = (['A015', 'A016', 'A018'] as const).map(id => ({
+  ...first, id, status: id === 'A016' ? 'Ready' as const : 'AwaitingVerification' as const,
+  payment: id === 'A016' ? 'Paid' as const : 'Unpaid' as const,
+  items: [{ ...first.items[0], productId: 'deli-signature-bowl', name: 'Deli Signature Bowl', quantity: 1, price: 28000, selection: { toppings: [] } }],
+}));
+const signature = summarizeAnalytics(signatureOrders, analyticsCatalog, 'All', window).products[0];
+assert.deepEqual([signature.orderCount, signature.ordered, signature.total, signature.remaining, signature.ready, signature.fulfilled, signature.revenue], [3, 3, 1, 0, 1, 0, 28000]);
 assert.equal(summarizeAnalytics([first], analyticsCatalog, 'Cashier', window).summary.orders, 0);
 assert.equal(summarizeAnalytics([], analyticsCatalog, 'All', window).products.length, 0);
 

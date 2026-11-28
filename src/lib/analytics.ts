@@ -9,7 +9,7 @@ const sourceSchema = z.enum(sources);
 const dateSchema = z.iso.date();
 const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' });
 
-export function readAnalyticsFilters(params: URLSearchParams) {
+export function readAnalyticsFilters(params: Pick<URLSearchParams, 'get'>) {
   const get = (key: string) => params.get(key) ?? undefined;
   return {
     range: presetSchema.safeParse(get('range')).data ?? 'all',
@@ -44,8 +44,10 @@ const selectionSchema = z.object({
 
 type Stage = 'received' | 'preparing' | 'ready' | 'fulfilled';
 const paidStages = { Confirmed: 'received', Preparing: 'preparing', Ready: 'ready', Completed: 'fulfilled' } as const;
-const tally = () => ({ received: 0, preparing: 0, ready: 0, fulfilled: 0, remaining: 0, total: 0 });
-const add = (qty: ReturnType<typeof tally>, stage: Stage, count: number) => {
+const tally = () => ({ received: 0, preparing: 0, ready: 0, fulfilled: 0, remaining: 0, total: 0, ordered: 0 });
+const add = (qty: ReturnType<typeof tally>, stage: Stage | undefined, count: number) => {
+  qty.ordered += count;
+  if (!stage) return;
   qty[stage] += count;
   qty.total += count;
   if (stage === 'received' || stage === 'preparing') qty.remaining += count;
@@ -56,8 +58,8 @@ const demand = (id: string, name: string): DemandRow => ({ id, name, orderCount:
 type ComponentKind = 'Add-on' | 'Included filling' | 'Unassigned filling' | 'Base' | 'Broth';
 type ComponentRow = DemandRow & { kind: ComponentKind; unit: string };
 type ProductRow = DemandRow & { revenue: number; breakdown: Map<string, ComponentRow> };
-export const byDemand = (a: DemandRow, b: DemandRow) => b.total - a.total || a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
-export const byPrep = (a: DemandRow, b: DemandRow) => b.remaining - a.remaining || byDemand(a, b);
+export const byDemand = (a: DemandRow, b: DemandRow) => b.ordered - a.ordered || a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+export const byPrep = (a: DemandRow, b: DemandRow) => b.remaining - a.remaining || b.total - a.total || a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
 
 export function summarizeAnalytics(orders: readonly Order[], catalog: readonly CatalogProduct[], source: AnalyticsFilters['source'], window: NonNullable<ReturnType<typeof analyticsWindow>>) {
   const productsById = new Map(catalog.map(product => [product.id, product]));
@@ -70,7 +72,7 @@ export function summarizeAnalytics(orders: readonly Order[], catalog: readonly C
   const products = new Map<string, ProductRow>();
   const components = new Map<string, ComponentRow>();
   const seen = new Set<string>();
-  const summary = { orders: 0, productUnits: 0, addonUnits: 0, revenue: 0, needsPrep: 0, ready: 0, fulfilled: 0, unpaid: 0, proof: 0, missingSelections: 0 };
+  const summary = { orders: 0, paidOrders: 0, productUnits: 0, addonUnits: 0, revenue: 0, needsPrep: 0, ready: 0, fulfilled: 0, unpaid: 0, proof: 0, missingSelections: 0 };
   let tangyuanMissing = 0;
 
   for (const order of orders) {
@@ -78,16 +80,17 @@ export function summarizeAnalytics(orders: readonly Order[], catalog: readonly C
     if (date < window.start || date >= window.end || !Number.isFinite(date) || (source !== 'All' && source !== order.source) || seen.has(order.id)) continue;
     seen.add(order.id);
     if (order.status === 'Cancelled') continue;
-    if (order.payment !== 'Paid' || order.status === 'AwaitingVerification') {
+    summary.orders++;
+    const stage = order.payment === 'Paid' && order.status !== 'AwaitingVerification' ? paidStages[order.status] : undefined;
+    if (!stage) {
       if (order.paymentProof || order.payment === 'Paid') summary.proof++;
       else summary.unpaid++;
-      continue;
+    } else {
+      summary.paidOrders++;
+      summary.revenue += costs(order.items, order.costs).total;
+      if (stage === 'ready' || stage === 'fulfilled') summary[stage]++;
+      else summary.needsPrep++;
     }
-    const stage = paidStages[order.status];
-    summary.orders++;
-    summary.revenue += costs(order.items, order.costs).total;
-    if (stage === 'ready' || stage === 'fulfilled') summary[stage]++;
-    else summary.needsPrep++;
     const counted = new Set<DemandRow>();
     const itemsSeen = new Set<string>();
     for (const line of order.items) {
@@ -102,7 +105,7 @@ export function summarizeAnalytics(orders: readonly Order[], catalog: readonly C
       }
       add(row, stage, line.quantity);
       counted.add(row);
-      row.revenue += line.price * line.quantity;
+      if (stage) row.revenue += line.price * line.quantity;
       summary.productUnits += line.quantity;
       const selection = selectionSchema.safeParse(line.selection);
       const savedFillings = selection.data?.fillings;
@@ -111,9 +114,9 @@ export function summarizeAnalytics(orders: readonly Order[], catalog: readonly C
         selection.data?.unassignedFillings !== undefined || !savedFillings || new Set(savedFillings.map(({ id }) => id)).size !== savedFillings.length ||
         savedFillings.reduce((sum, entry) => sum + entry.quantity, 0) !== 3
       );
-      if (incompleteFillings && !unassigned) tangyuanMissing += line.quantity;
+      if (stage && incompleteFillings && !unassigned) tangyuanMissing += line.quantity;
       if (!selection.success || (!unassigned && !selection.data.toppings && !selection.data.fillings)) {
-        summary.missingSelections++;
+        if (stage) summary.missingSelections++;
         if (!selection.success) continue;
       }
 
@@ -137,6 +140,7 @@ export function summarizeAnalytics(orders: readonly Order[], catalog: readonly C
         record('Add-on', id, name, line.quantity, 'portions');
         summary.addonUnits += line.quantity;
       }
+      if (!stage) continue;
       const fillingQuantities = new Map<string, number>();
       for (const { id, quantity } of incompleteFillings ? [] : (fillings ?? [])) fillingQuantities.set(id, (fillingQuantities.get(id) ?? 0) + quantity);
       for (const [id, quantity] of fillingQuantities) record('Included filling', id, options?.includedFillings?.choices.find(choice => choice.id === id)?.name ?? id, quantity * line.quantity, 'pieces');

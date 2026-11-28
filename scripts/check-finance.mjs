@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unused-expressions -- Playwright MCP evaluates this function expression. */
 async (page) => {
-  const base = 'http://localhost:3002';
+  const base = new URL(page.url()).port === '3109' ? 'http://localhost:3109' : 'http://localhost:3002';
   const assert = (ok, detail) => { if (!ok) throw new Error(detail); };
   const button = (name, root = page) => root.getByRole('button', { name, exact: true });
   const table = name => page.getByRole('table', { name, exact: true });
@@ -16,7 +16,13 @@ async (page) => {
   const expenses = [{ id: 'expense-1', eventId, day, category: 'Booth rental', description: 'Booth rent', amount: 15000, notes: '', revision: 1 }];
   const requests = [];
   const errors = [];
+  const signatureOrders = ['A015', 'A016', 'A018'].map(queue => ({
+    id: `DL-${queue}`, queue, date: `${day}T10:00:00Z`, source: 'Preorder', method: 'QRIS', contact: 'Fixture Customer',
+    status: queue === 'A016' ? 'Ready' : 'AwaitingVerification', payment: queue === 'A016' ? 'Paid' : 'Unpaid',
+    items: [{ id: `line-${queue}`, productId: 'deli-signature-bowl', name: 'Deli Signature Bowl', unitPrice: 28000, quantity: 1, summary: '', selection: { toppings: [] } }],
+  }));
   let fail = false;
+  let failDetail = false;
   let reviewed = false;
   await page.clock.setFixedTime(new Date('2026-11-22T10:00:00Z'));
   await page.unroute('**/api/**');
@@ -27,8 +33,21 @@ async (page) => {
     const path = url.pathname;
     const data = (value, status = 200) => route.fulfill({ status, json: { data: value } });
     if (path === '/api/auth/me') return data({ name: 'Fixture Staff', role: 'admin' });
+    if (path === '/api/admin/orders') return data(signatureOrders);
     if (path === '/api/event') return data({ name: 'Campus Bazaar', location: 'Campus booth', date: day, pickup: '', deadline: '', period: 'Bazar_Open' });
     if (path === '/api/admin/finance/settings') return data(settings);
+    if (path === '/api/admin/finance/order-details') {
+      if (failDetail) return route.fulfill({ status: 503, json: { error: { message: 'Fixture export unavailable.' } } });
+      assert(url.searchParams.get('mode') === 'all' && url.searchParams.get('event') === eventId && url.searchParams.get('source') === 'Preorder', 'Order detail uses the current status, event, and source');
+      if (url.searchParams.get('from') > day) return data([]);
+      assert(url.searchParams.get('from') === day && url.searchParams.get('to') === day, 'Order detail uses the current dates');
+      const common = { orderId: 'DL-FIXTURE', orderNumber: 'A016', customerName: '=Fixture', orderDay: day, saleDay: day, payment: 'Paid', activity: 'Sale', quantity: 1, discount: 0, refund: 0, salesReduction: 0 };
+      return data([
+        { ...common, menu: item.name, addons: [], menuUnitPrice: 15000, menuSales: 15000, addonSales: 0, gross: 15000, netRevenue: 15000, hpp: 8000, grossProfit: 7000 },
+        { ...common, menu: 'Chocolate Soy Milk', addons: [{ name: 'QQ Ball', unitsPerMenu: 1, unitPrice: 4000 }], menuUnitPrice: 18000, menuSales: 18000, addonSales: 4000, gross: 22000, netRevenue: 22000, hpp: 12000, grossProfit: 10000 },
+        { ...common, menu: 'Tangyuan Bowl', addons: [{ name: 'Extra Peanut', unitsPerMenu: 1, unitPrice: null }], menuUnitPrice: null, menuSales: null, addonSales: null, gross: 30000, netRevenue: 30000, hpp: null, grossProfit: null },
+      ]);
+    }
     if (path === '/api/admin/finance') {
       requests.push(url.searchParams.toString());
       if (fail) return route.fulfill({ status: 503, json: { error: { message: 'Fixture report unavailable.' } } });
@@ -143,18 +162,35 @@ async (page) => {
   await eventReport;
   await table('Profitability Breakdown').waitFor();
   assert(requests.some(q => q.includes(`from=${day}&to=${day}`) && q.includes(eventId)), 'Date and event reach the backend together');
-  async function readCsv(trigger, filename) {
+  const sourceReport = page.waitForResponse(response => new URL(response.url()).searchParams.get('source') === 'Preorder' && new URL(response.url()).pathname === '/api/admin/finance');
+  await page.getByLabel('Order source').selectOption('Preorder');
+  await sourceReport;
+  async function readCsv(trigger, filename, hasScope = true) {
     const file = page.waitForEvent('download');
     await trigger.click();
     const download = await file;
     assert(download.suggestedFilename() === `delisoy-${filename}.csv`, 'CSV filename');
     let body = '';
     for await (const part of await download.createReadStream()) body += part.toString();
-    assert(body.includes('Campus Bazaar') && body.includes(day), 'CSV scope');
+    if (hasScope) assert(body.includes('Campus Bazaar') && body.includes(day), 'CSV scope');
     return body;
   }
   const sectionExport = name => page.getByRole('heading', { name, exact: true }).locator('..').getByRole('button', { name: 'Export CSV' });
   assert((await readCsv(button('Export summary'), 'financial-summary')).includes('"Estimated Net Profit","1200"'), 'Summary CSV uses server profit');
+  const detailButton = button('Export Order Details CSV');
+  const detailCsv = await readCsv(detailButton, `order-details-all-${day}-to-${day}`, false);
+  assert(detailCsv.split('\r\n').length === 4 && detailCsv.match(/"A016","DL-FIXTURE"/g)?.length === 3, 'One header and three menus with the Orders number and ID');
+  assert(detailCsv.includes('"\'=Fixture"') && detailCsv.includes('"QQ Ball × 1 @ 4000 IDR","18000","18000","4000"'), 'Spreadsheet-safe name and separate add-on price');
+  assert(detailCsv.includes('"Extra Peanut × 1","","","","30000"'), 'Unknown add-on price leaves the split blank');
+  failDetail = true;
+  await detailButton.click();
+  await page.getByRole('alert').filter({ hasText: 'Fixture export unavailable.' }).waitFor();
+  failDetail = false;
+  await page.getByLabel('Reporting period').selectOption('today');
+  await page.getByText('No recorded activity in this period.').waitFor();
+  const emptyCsv = await readCsv(detailButton, 'order-details-all-2026-11-22-to-2026-11-22', false);
+  assert(emptyCsv.split('\r\n').length === 1, 'Empty order detail CSV contains only column headers');
+  await page.getByLabel('Reporting period').selectOption('custom');
   assert((await readCsv(sectionExport('Profitability Breakdown'), 'profitability')).includes('"Classic Soy Milk","2","29000","16000"'), 'Profitability CSV uses current HPP');
   await page.getByRole('combobox', { name: 'Items', exact: true }).selectOption('Add-on');
   assert((await readCsv(sectionExport('Profitability Breakdown'), 'profitability')).includes('"QQ Ball","1","4000"'), 'Add-on CSV uses server values');
@@ -191,8 +227,20 @@ async (page) => {
   assert(await button('Export summary').isDisabled(), 'Stale report not exported');
   await anchor('Sales Analytics').click();
   await page.getByRole('heading', { name: 'Sales Overview', exact: true }).waitFor();
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    const signature = table('Product demand').getByRole('row').filter({ hasText: 'Deli Signature Bowl' });
+    const values = await signature.locator('td').evaluateAll(cells => cells.map(cell => cell.lastChild.textContent));
+    assert(JSON.stringify(values) === JSON.stringify(['3', '3', '1', '2', 'Rp28.000']), 'Product demand separates ordered units from paid units');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Sales overflow at ${width}px`);
+  }
+  const salesCsv = await readCsv(button('Export CSV'), 'analytics', false);
+  assert(salesCsv.includes('"Deli Signature Bowl","3","3","1","2","28000"'), 'Sales CSV matches Product Demand');
   await anchor('Preparation Planner').click();
   await page.getByRole('heading', { name: 'Preparation Requirements', exact: true }).waitFor();
+  const prep = table('Product preparation').getByRole('row').filter({ hasText: 'Deli Signature Bowl' });
+  const qty = await prep.locator('td').evaluateAll(cells => cells.map(cell => cell.lastChild.textContent));
+  assert(JSON.stringify(qty) === JSON.stringify(['0', '0', '0', '1', '0', '1']), 'Only the paid signature bowl appears in preparation counts');
   assert(errors.length === 0, errors.join(', '));
   return 'Finance passed: 320–1440px, product/add-on Master HPP, catalog selling prices, evidence-free cost saves, filters, profitability CSV, expenses, and Sales/Preparation regression.';
 }
